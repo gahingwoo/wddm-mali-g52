@@ -1,7 +1,7 @@
 # HDMI hot-plug in maliwddm
 
 HDMI hot-plug, the driver's own HDMI mode set and HDMI audio. Works on the
-TaishanPi 3M at `HdmiHpd` 3. Code: `drivers/maliwddm/hpd.c` (what Windows
+JLCLab (LCKFB) TaishanPi 3M at `HdmiHpd` 3. Code: `drivers/maliwddm/hpd.c` (what Windows
 sees), `hdmi.c` (the hardware), `hdmi_calc.h` (the arithmetic, host-tested
 by `tests/hdmi-host`).
 

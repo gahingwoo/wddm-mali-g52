@@ -3,7 +3,7 @@
 Two ways to offer more than one mode:
 
 - `HdmiHpd` 3 (the default on an HDMI boot): real HDMI modes at every
-  refresh rate the EDID lists. Works on the board (TaishanPi 3M, AOC
+  refresh rate the EDID lists. Works on the board (JLCLab (LCKFB) TaishanPi 3M, AOC
   Q27B3S2: 2560x1440 at 60 and 75 Hz, kept across a reboot, hot-plug and
   the 15 s revert work).
 - Below level 3 and on the DSI panel: smaller source modes scaled up by

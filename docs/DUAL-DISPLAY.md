@@ -1,6 +1,6 @@
 # Two displays at once (HdmiExtend)
 
-The TaishanPi 3M's DSI panel and an HDMI monitor as one extended desktop.
+The JLCLab (LCKFB) TaishanPi 3M's DSI panel and an HDMI monitor as one extended desktop.
 Off by default; CI only (not run on the board). Board test:
 [DUAL-DISPLAY-TEST.zh.md](DUAL-DISPLAY-TEST.zh.md). Code: `dual_calc.h`
 (decisions and register values, `tests/dual-host`), `hdmi.c`

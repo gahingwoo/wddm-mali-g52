@@ -23,7 +23,7 @@ board test are in [docs/VIDEO-DECODE.md](../docs/VIDEO-DECODE.md).
   version 3 imports the pages of a maliwddm allocation for zero copy;
   `vdpu383_import.h` is the kernel interface maliwddm's vdecexport.c
   implements). H.264 and HEVC are the builders that
-  decoded conformance streams bit-exact on the TaishanPi 3M (2026-11-24,
+  decoded conformance streams bit-exact on the JLCLab (LCKFB) TaishanPi 3M (2026-11-24,
   2026-11-25); VP9 and AV1 have not run on the board. Keep the files
   identical to that tree; sha256 at the copy:
 

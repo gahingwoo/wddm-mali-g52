@@ -10,17 +10,17 @@
 
 - **开机前**插好的 USB-C 显示器、带 DP 或 HDMI 输出的 USB-C 扩展坞、USB-C 转 DP/HDMI 转接头，会作为 HDMI 旁边的扩展桌面出现。Windows 可以按它的 EDID 设置分辨率和刷新率，最高 2560x1600 60 Hz。
 - 显示器关了再开，或者转接头后面的线拔了再插，大约两秒内会重新被认出来（驱动通过 AUX 询问接收端，见下面的"HPD"）。
-- 暂时还不行：开机后再插 USB-C 线；通过这个口给板子充电的显示器；DSI 启动（泰山派的屏）时同时用 DP；DP 音频；固件开机画面显示在 DP 上。
+- 暂时还不行：开机后再插 USB-C 线；通过这个口给板子充电的显示器；DSI 启动（JLCLab (LCKFB) TaishanPi 3M 的屏）时同时用 DP；DP 音频；固件开机画面显示在 DP 上。
 
 ## 板子
 
 | 板子 | USB-C 是否接了 DP | 依据 |
 |---|---|---|
-| 泰山派 3M | 是 | 立创 EDA 原理图 v1.4：`DP_TX_AUXP/N` 从 SoC 接到插座的 SBU1/SBU2；`TYPEC_DPTX_AUX_PUPDCTL1` 在 AL3 脚 = GPIO4_C4，`..._PUPDCTL2` 在 AK1 脚 = GPIO4_C5；四对 SuperSpeed 线（`USB3_OTG0_SSTX1/2`、`SSRX1/2`）都接到插座；FUSB302 U40 的 VCONN 脚 12/13 接 VCCA_3V3_S0 |
+| TaishanPi 3M | 是 | 立创 EDA 原理图 v1.4：`DP_TX_AUXP/N` 从 SoC 接到插座的 SBU1/SBU2；`TYPEC_DPTX_AUX_PUPDCTL1` 在 AL3 脚 = GPIO4_C4，`..._PUPDCTL2` 在 AK1 脚 = GPIO4_C5；四对 SuperSpeed 线（`USB3_OTG0_SSTX1/2`、`SSRX1/2`）都接到插座；FUSB302 U40 的 VCONN 脚 12/13 接 VCCA_3V3_S0 |
 | ArmSoM CM5-IO | 是 | 底板原理图 V1.1：`TYPEC_AUXP/N` 在 SBU1/SBU2；主线 DTS：FUSB302 带 `altmodes { displayport { svid = 0xff01 } }`、`sbu1-dc-gpios = GPIO4_C4`、`sbu2-dc-gpios = GPIO4_C5`，USBDP PHY 作为方向开关和 DP alt mode 复用器 |
 | ROCK 4D | 否 | 它的 USB-C 口只供电 |
 
-两块板子用的是同样的引脚、同样的 PHY 和同样的 Type-C 控制器，所以固件代码是共用的；只有 FUSB302 所在的 I2C 总线（泰山派 I2C2，CM5-IO I2C0）和 VBUS 开关（GPIO0_B6、GPIO2_B6）不同。
+两块板子用的是同样的引脚、同样的 PHY 和同样的 Type-C 控制器，所以固件代码是共用的；只有 FUSB302 所在的 I2C 总线（TaishanPi I2C2，CM5-IO I2C0）和 VBUS 开关（GPIO0_B6、GPIO2_B6）不同。
 
 ## 硬件
 
@@ -35,7 +35,7 @@ DW DP 控制器 DP0 0x27E40000 (PD_VO1) <-- VOP2 VP1 (DP0_IF_CTRL 0x18C)
 
 - **DP 控制器**：Synopsys DW DP，主线里的 `rockchip,rk3576-dp`（Linux 的 `drivers/gpu/drm/bridge/synopsys/dw-dp.c`、`rockchip/dw_dp-rockchip.c`），RK3576 上是 dual pixel 模式，每条 lane 最高 8.1 Gb/s。在 PD_VO1 里；时钟为 pclk_dp0、clk_aux16mhz_0（GPLL / 74）、aclk_dp0。
 - **PHY**：DRD0 后面的 USB/DP 组合 PHY（Linux 的 `drivers/phy/rockchip/phy-rockchip-usbdp.c`）。固件本来就在 ExitBootServices 时初始化它的 USB3 部分，两个 pad 复用给 USB、两个给 DP（主线默认的 Type-C 映射），所以加 DP 时不用复位 USB3。
-- **VOP2**：任何一个 port 都能驱动 DP0。VP0 归 HDMI；HdmiExtend 下 VP2 归泰山派的屏；DP 用 **VP1**（最大 2560x1600，vendor 内核里 dclk 上限 300 MHz）、Esmart1（AXI 总线 0，已有的 scan-out IOMMU 设置覆盖它），dclk_vp1 来自 **VPLL**，别的东西都不用它（VP0 用 HDMI PHY 的 PLL，VP2 用 CPLL）。
+- **VOP2**：任何一个 port 都能驱动 DP0。VP0 归 HDMI；HdmiExtend 下 VP2 归 TaishanPi 的屏；DP 用 **VP1**（最大 2560x1600，vendor 内核里 dclk 上限 300 MHz）、Esmart1（AXI 总线 0，已有的 scan-out IOMMU 设置覆盖它），dclk_vp1 来自 **VPLL**，别的东西都不用它（VP0 用 HDMI PHY 的 PLL，VP2 用 CPLL）。
 - **HPD**：USB-C 上没有 HPD 线。对方通过 PD 消息（DP Status、Attention）报告 HPD。RK3576 上，只要 PHY 驱动这么设置，控制器的 HPD 输入就来自 VO1_GRF_SOC_CON0 的第 10/11 位。
 
 ## Windows 下由谁协商 Alt Mode：决定
@@ -45,7 +45,7 @@ DW DP 控制器 DP0 0x27E40000 (PD_VO1) <-- VOP2 VP1 (DP0_IF_CTRL 0x18C)
 | 方案 | 需要什么 | 结论 |
 |---|---|---|
 | UCSI（`UcmUcsiCx` + `UcmUcsiAcpiClient`） | 一个 PPM：在 EC 上跑 PD 和 alt mode 的固件。我们没有 EC；放在另一个 Windows 驱动里的 PPM 照样要装下整套 PD 协议栈，而且 UCSI 仍然没有把 HPD 交给显示驱动的通路 | 否 |
-| `UcmTcpciCx` 客户端 | 微软的软件 PD 策略引擎，带 DisplayPort alt mode 事件（`IOCTL_UCMTCPCI_PORT_CONTROLLER_DISPLAYPORT_CONFIGURED`、`..._HPD_STATUS_CHANGED`），接口按 TCPCI 设计。FUSB302 不是 TCPCI（寄存器表和 FIFO token 都是自己的；Linux 也把 `fusb302.c` 和 `tcpci.c` 分开），所以客户端要把 TCPCI 语义映射到它上面。需要 woa-rk3576 的 I2C（`rk3xi2c`）和 GPIO（`rk3xgpio`）驱动以及 FUSB302 的 ACPI 设备；泰山派上固件的 RTC 运行时服务也在用 I2C2 | 做**热插拔**的正路；第二阶段 |
+| `UcmTcpciCx` 客户端 | 微软的软件 PD 策略引擎，带 DisplayPort alt mode 事件（`IOCTL_UCMTCPCI_PORT_CONTROLLER_DISPLAYPORT_CONFIGURED`、`..._HPD_STATUS_CHANGED`），接口按 TCPCI 设计。FUSB302 不是 TCPCI（寄存器表和 FIFO token 都是自己的；Linux 也把 `fusb302.c` 和 `tcpci.c` 分开），所以客户端要把 TCPCI 语义映射到它上面。需要 woa-rk3576 的 I2C（`rk3xi2c`）和 GPIO（`rk3xgpio`）驱动以及 FUSB302 的 ACPI 设备；TaishanPi 上固件的 RTC 运行时服务也在用 I2C2 | 做**热插拔**的正路；第二阶段 |
 | 自己写 KMDF 驱动（UcmCx 客户端或普通驱动） | 在 Windows 里自带 PD 和 alt mode 协议栈 | 代价等于固件那份再加上 Windows 的各种接口；只有在 23H2 arm64 上 UcmTcpciCx 不存在或不能用时才考虑 |
 | **固件在开机时进入 Alt Mode** | 在 UEFI 里、ExitBootServices 时做一次 PD 合约和 VDM；Windows 看到的是一个线上已经有接收端的 DP 控制器 | **第一阶段选这个**：实现"开机前插好就有画面"最省事的路 |
 
@@ -128,11 +128,11 @@ DW DP 控制器 DP0 0x27E40000 (PD_VO1) <-- VOP2 VP1 (DP0_IF_CTRL 0x18C)
 
 固件部分（edk2）：PD 和 alt mode 约 760 行，PHY/时钟/电源约 150 行，选项和板级约 200 行。
 
-第二阶段（热插拔，基于 `rk3xi2c` 和 `rk3xgpio` 的 UcmTcpciCx 客户端）：估计 1500 到 2500 行外加 ACPI，而且要先解决泰山派上 I2C2 和 RTC 运行时服务共用的问题。
+第二阶段（热插拔，基于 `rk3xi2c` 和 `rk3xgpio` 的 UcmTcpciCx 客户端）：估计 1500 到 2500 行外加 ACPI，而且要先解决 TaishanPi 上 I2C2 和 RTC 运行时服务共用的问题。
 
 ## 板上测试计划
 
-需要：一块泰山派 3M 或 CM5-IO，HDMI 接一台显示器；USB-C 上依次接第二台显示器：(1) USB-C 转 HDMI 或 DP 的转接线，(2) 一台带 USB-C 输入、不给对方充电的显示器，(3) 一个带 DP 或 HDMI 输出的扩展坞；串口。固件和驱动用 `main` 的 CI 产物；打开固件选项，`UsbcDp` 设为 1，重启。
+需要：一块 TaishanPi 3M 或 CM5-IO，HDMI 接一台显示器；USB-C 上依次接第二台显示器：(1) USB-C 转 HDMI 或 DP 的转接线，(2) 一台带 USB-C 输入、不给对方充电的显示器，(3) 一个带 DP 或 HDMI 输出的扩展坞；串口。固件和驱动用 `main` 的 CI 产物；打开固件选项，`UsbcDp` 设为 1，重启。
 
 1. **只测固件**（选项开，驱动设置为 0），每种对端设备、两个插入方向，各至少 3 次：串口显示 `DP alt mode: configured`，`pin D`（扩展坞）或 `pin C`（转接头），`UsbDpPhy DP: PD_VO1 on, lanes 0x..`。扩展坞上的 USB3 仍然是 SuperSpeed（设备管理器）。不接对端、以及接 USB 硬盘时，启动时间不变。
 2. **驱动**：`Dp_On` 为 1，`Dp_Caps0` 合理，`Dp_Modes` 大于 2，Windows 显示两块屏；扩展能用；在 DP 屏上分别设 1920x1080、2560x1440、1280x720；每次 `Dp_TrainStep` 为 4，`Dp_GenInt` 第 6 位为 0。

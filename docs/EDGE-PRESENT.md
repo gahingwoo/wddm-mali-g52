@@ -263,7 +263,7 @@ the faster path. Numbers: "Board result, 2026-11-27, blt presents".
 
 ## Board result, 2026-11-27
 
-TaishanPi 3M, WDDM 2.0, HDMI 2560x1440, package 3.9.16.812 with its
+JLCLab (LCKFB) TaishanPi 3M, WDDM 2.0, HDMI 2560x1440, package 3.9.16.812 with its
 defaults (no `UmdRedirect` value, no switch files).
 `tools/windows/presenttest.cpp`: one window cleared to a colour and
 presented for some seconds; `sdc` is the centre pixel read from the
