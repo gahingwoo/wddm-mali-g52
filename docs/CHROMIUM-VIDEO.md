@@ -302,7 +302,7 @@ Edge flags:
 | `--disable-gpu-sandbox` | diagnosis only: separates decoder access from the rest |
 | `--use-angle=d3d11` | only if edge://gpu shows another ANGLE backend |
 
-### C1 board test (TaishanPi 3M, one change at a time)
+### C1 board test (JLCLab (LCKFB) TaishanPi 3M, one change at a time)
 
 Inputs: the current maliwddm package; `fl11test.exe` (Mesa artifact
 `fl11test-arm64`); `C:\mali\c1-edge.ps1` from `tools/windows/c1-edge.ps1`;

@@ -22,7 +22,7 @@ in the VOP2 IOMMU). Firmware: edk2-rk3576 `docs/usbc-dp.md`.
   adapter unplugged and replugged, is seen again within about two seconds
   (the driver asks the sink over AUX, see "HPD" below).
 - Not yet: plugging the USB-C cable in after boot, a monitor that charges
-  the board through the port, a DSI boot (TaishanPi 3M panel) with DP, DP
+  the board through the port, a DSI boot (JLCLab (LCKFB) TaishanPi 3M panel) with DP, DP
   audio, DP in the firmware's boot screen.
 
 ## Boards

@@ -83,7 +83,7 @@ UMD environment variables, for tests:
 | 10 bit (HEVC Main 10, VP9 profile 2, AV1 10 bit) | | | not offered |
 | V4 video processor and plane views | | | CI on softpipe only; Edge 2026-11-26 showed wrong chroma through the plane views (CHROMIUM-VIDEO.md, C3) |
 
-The board results are from FFmpeg on the TaishanPi 3M, 2026-11-25.
+The board results are from FFmpeg on the JLCLab (LCKFB) TaishanPi 3M, 2026-11-25.
 Profiles are listed in the table's order, NV12 output only, up to
 4096x2304, 8-bit 4:2:0, no encryption. H.264 handles progressive and
 field/MBAFF as the register builder does.

@@ -11,7 +11,7 @@ desktop on the CPU.
 
 ## Status
 
-Tested on the LCKFB TaishanPi 3M (and since 2026-11-26 the Radxa ROCK 4D, 12 GB) under Windows 11 23H2; the early
+Tested on the JLCLab (LCKFB) TaishanPi 3M (and since 2026-11-26 the Radxa ROCK 4D, 12 GB) under Windows 11 23H2; the early
 milestones ran on the ArmSoM CM5-IO. Switches and defaults:
 [docs/SETTINGS.md](docs/SETTINGS.md).
 
@@ -73,7 +73,7 @@ Everything is built in GitHub CI; there is no local Windows toolchain.
 
 ## Acknowledgements
 
-Thanks to [JLC](https://jlc.com/) (嘉立创) for sponsoring the LCKFB
+Thanks to [JLC](https://jlc.com/) (嘉立创) for sponsoring the JLCLab (LCKFB)
 TaishanPi 3M, its MIPI DSI screen, the fan and the EC20 4G module, and to
 [ArmSoM](https://www.armsom.org/) for sponsoring the CM5 module and the
 CM5-IO board.

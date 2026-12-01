@@ -7,7 +7,7 @@ see [SETTINGS.md](SETTINGS.md). Measurement history is in
 
 ## Reference numbers
 
-TaishanPi 3M, Windows 11 23H2. Use these to tell whether a build got
+JLCLab (LCKFB) TaishanPi 3M, Windows 11 23H2. Use these to tell whether a build got
 slower.
 
 | Load | Result |

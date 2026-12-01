@@ -29,7 +29,7 @@ What is in this folder
 
 Where it has run
 
-  The LCKFB TaishanPi 3M and the Radxa ROCK 4D (1920x1080 at 60 Hz on
+  The JLCLab (LCKFB) TaishanPi 3M and the Radxa ROCK 4D (1920x1080 at 60 Hz on
   HDMI), and earlier the ArmSoM CM5-IO, under Windows 11 23H2, with
   edk2-rk3576 firmware (which powers the GPU and describes it in ACPI as
   ACPI\RKCP7402). Without that firmware there is no device for the INF to

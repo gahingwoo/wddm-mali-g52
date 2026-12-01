@@ -308,7 +308,7 @@ escape) answer as the emulated ones do, and the speed of the readback.
 
 ## 9. Board test plan
 
-TaishanPi 3M on HDMI, Windows 11 23H2. Use the `wddm-mali-g52-driver-arm64`
+JLCLab (LCKFB) TaishanPi 3M on HDMI, Windows 11 23H2. Use the `wddm-mali-g52-driver-arm64`
 artifact of this branch's CI run (the `vulkan-panvk` PR lists it). It is the
 normal maliwddm package plus `malivk_arm64.dll`, `malivk.json` and
 `vkprobe.exe`.

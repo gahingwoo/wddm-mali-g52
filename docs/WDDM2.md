@@ -18,7 +18,7 @@ comments cite them; sections that were cut leave gaps.
 
 | | State |
 |---|---|
-| WDDM 2.0, physical mode (`Wddm2Shape` 0) | the default since 2026-11-24. LogonUI and the desktop on HDMI, GPU jobs through WDDM, dxdiag "Driver Model WDDM 2.0", feature level 10_1, the Task Manager GPU page. Board-tested on the TaishanPi 3M |
+| WDDM 2.0, physical mode (`Wddm2Shape` 0) | the default since 2026-11-24. LogonUI and the desktop on HDMI, GPU jobs through WDDM, dxdiag "Driver Model WDDM 2.0", feature level 10_1, the Task Manager GPU page. Board-tested on the JLCLab (LCKFB) TaishanPi 3M |
 | WDDM 1.3 | `WddmProbe` 0x1300, or after a fallback. No Task Manager GPU page |
 | WDDM 2.0 with GpuMmu (`Wddm2Shape` 1) | built, never confirmed on a board. Page tables are written but no work runs in virtual mode |
 | WDDM 2.1 to 3.1 | the probe can report them (`wddm-probe set 2100` ... `3100`); not a goal (section 3.3) |
