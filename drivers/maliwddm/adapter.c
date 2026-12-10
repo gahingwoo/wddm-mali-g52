@@ -4,6 +4,7 @@
  * escapes, and the registry trace that found every M5.1 bug.
  */
 #include "maliwddm.h"
+#include "../common/malisoc_km.h"
 #include "wddm2.h"
 
 /* ---- settings: DWORDs in the device's Device Parameters key ---- */
@@ -139,6 +140,8 @@ static NTSTATUS APIENTRY MwAddDevice(IN_CONST_PDEVICE_OBJECT Pdo, OUT_PPVOID Con
     a->Gpu.Soc = MkSocFromPdo(a->Pdo);
     MwLog(a, L"Soc", a->Gpu.Soc != NULL ? a->Gpu.Soc->Id : 0);
     if (a->Gpu.Soc == NULL) {
+        MkSocLogRefusal(a->Pdo, STATUS_NOT_SUPPORTED,
+                        L"maliwddm: GPU0's hardware ID is not RKCP7402 (RK3576) or RKCP6402 (RK3566); refused");
         ExFreePoolWithTag(a, MW_TAG);
         return STATUS_NOT_SUPPORTED;
     }
@@ -821,6 +824,8 @@ static NTSTATUS MapGpu(MW_ADAPTER *A)
                  * otherwise is refused rather than believed. */
                 if (!MkSocGpuRegsOk(A->Gpu.Soc, (ULONG64)d->u.Memory.Start.QuadPart, d->u.Memory.Length)) {
                     MwLog(A, L"SocGpuPaMismatch", d->u.Memory.Start.LowPart);
+                    MkSocLogRefusal(A->Pdo, STATUS_DEVICE_CONFIGURATION_ERROR,
+                                    L"maliwddm: GPU0's register block is not where its SoC has the GPU; refused");
                     return STATUS_DEVICE_CONFIGURATION_ERROR;
                 }
                 A->Gpu.RegsLength = d->u.Memory.Length;

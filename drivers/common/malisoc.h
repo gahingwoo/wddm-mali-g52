@@ -17,6 +17,10 @@
 #pragma once
 #include <ntddk.h>
 
+/* The same numbers as woa-rk3576's rk_soc.h (RkSocRk3576, RkSocRk3566),
+ * whose drivers pick their per-SoC rows the same way: by the _HID, with
+ * the register base checked, and a refusal in the System event log
+ * (malisoc_km.h) for anything else. */
 #define MK_SOC_RK3576               1
 #define MK_SOC_RK3566               2
 
