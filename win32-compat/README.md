@@ -20,6 +20,13 @@ treating every wait as a wait for idle. The Direct3D UMD and the OpenGL ICD
 never turn that on. `sched.h` and `sys/sysmacros.h` are for the Vulkan
 runtime and panvk only.
 
-Not implemented: PRIME (dma-buf) import and export, opaque syncobj fds and
-timelines (Panthor only), anonymous and file mappings. They fail with
-`ENOSYS`.
+`malikm_panthor.c`, included at the end of `malikm_drm.c`, is the same for
+a Mali CSF GPU (the RK3588's G610), whose kernel driver speaks Linux's
+Panthor uAPI instead and says so in its version ("panthor"): the Panthor
+ioctls with their nested arrays, timeline syncobjs and the LATEST_FLUSH_ID
+page. With `MALIKM_FAKE=1 MALIKM_FAKE_GPU=g610` it emulates a G610. GPU VAs
+are the kernel driver's to choose (`mesa-patches/0089`);
+`MALIKM_FAKE_KMD_VA=0` leaves them to Mesa, as on Linux.
+
+Not implemented: PRIME (dma-buf) import and export, opaque syncobj fds,
+anonymous and file mappings. They fail with `ENOSYS`.
