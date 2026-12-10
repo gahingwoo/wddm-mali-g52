@@ -103,6 +103,7 @@ Read at adapter start. Details in [PERF.md](PERF.md) and
 | `PerfData` | 1 | 0: do not answer Task Manager's temperature and clock queries (WDDM 2.x). |
 | `TimeSlice` | 0 | Time slice in ms with soft-stop preemption, at most 1000. 0: preempt only between DMA buffers. |
 | `PollMs` | 1 | Job status poll period while work is in flight, 1 to 50. |
+| `PresentInPlace` | 1 | A window's blt present: the GPU's copy of the frame lands in dxgkrnl's staging surface and maliwddm copies nothing ([PERF.md](PERF.md), "A window's blt present"). 0: maliwddm copies each frame on the CPU, as before. Not board-tested. |
 | `VsyncTimer` | 1 | The emulated vsync keeps the mode's own refresh period on a high-resolution timer. 0: a 16 ms timer, as before 2026-11-28. |
 | `PreemptAnswer` | 1 | 0: ignore node-0 preemption requests at `TimeSlice` 0. For A/B tests only; it causes TDRs. |
 

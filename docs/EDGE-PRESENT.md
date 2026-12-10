@@ -46,8 +46,9 @@ browser, but UmdRedirect 1)`.
   buffer. Each present copies it on the GPU into a linear BGRX surface,
   waits for the GPU and hands that surface's allocation to
   `pfnPresentCb`; dxgkrnl has maliwddm blt it into a staging surface
-  (`DxgkDdiPresent`, a CPU copy) and copies that out again itself. See
-  "Blt presents: the crash and the lag".
+  (`DxgkDdiPresent`, a CPU copy; with `PresentInPlace` the GPU's copy
+  lands there directly, see PERF.md) and copies that out again itself.
+  See "Blt presents: the crash and the lag".
 - A flip model swap chain (FLIP_SEQUENTIAL, FLIP_DISCARD, and every
   composition swap chain) has shared buffers. A present names the
   buffer's own allocation, DWM opens the buffers and samples them, and

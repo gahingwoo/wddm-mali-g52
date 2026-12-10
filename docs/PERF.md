@@ -59,23 +59,83 @@ user's session while a script drags an Explorer window in a circle.
   vertical blank.
 - One job chain runs at a time on the whole machine. Each render lists
   every live buffer of the device (up to 256), and the KMD patches each.
-- A window's own present (not DWM's) is a read-back present: the UMD maps
-  the back buffer (a GPU wait and an uncached read) and maliwddm copies it
-  on the CPU into DWM's redirection surface. `UmdReadbackOneCopy` removes
-  one of those passes. The rest would need DXGI 1.2 flip model or a GPU
-  copy with the blt behind the GPU queue; neither is written.
+- A window's own blt model present (not DWM's, not a flip model swap
+  chain's): see "A window's blt present" below.
 - `CopySubresourceRegion` and `CopyResource` between textures run on the
   GPU (blitter, mesa-patches/0054). Buffers, copies within one level of a
   texture, MSAA, compressed formats and incompatible format pairs still
   go to the CPU.
-- `ResolveSubresource` and DXGI's `pfnBlt` do nothing; both are counted
-  in `m5test perf`, so a caller that relies on either shows up there.
+- `ResolveSubresource` and DXGI's `pfnBlt` are GPU blits (mesa-patches
+  0064 and 0087); both are counted in `m5test perf`.
 
 Per-process switches read once per process; each one restores old
 behaviour when the file exists: `C:\mali\primary-copy` (copy the frame
 into a separate primary), `C:\mali\rotate-copy` (rotate by copying,
 implies `primary-copy`), `C:\mali\present-wait` (wait for the GPU before
 presenting a rendered-into primary). None is needed today.
+
+## A window's blt present
+
+A blt model swap chain on a window (DISCARD, SEQUENTIAL: most games and
+older D3D programs, Edge with `--disable-direct-composition`) goes
+through `DxgkDdiPresent`. Per frame:
+
+1. The UMD copies the back buffer on the GPU into its GPU copy surface, a
+   linear surface on cached pages (mesa-patches/0088), and waits for the
+   GPU.
+2. `pfnPresentCb`: dxgkrnl calls `DxgkDdiPresent` with that surface and a
+   staging surface of its own. At `SubmitCommand` (DISPATCH_LEVEL)
+   maliwddm blts one into the other on the CPU.
+3. dxgkrnl copies the staging surface into the window's redirection
+   bitmap on the CPU, in the presenting thread. `pfnPresentCb` returns
+   after that.
+
+`PresentInPlace` (default 1) removes step 2's copy. After a GPU copy
+surface has been presented twice in a row into the same staging surface,
+maliwddm points the GPU copy surface's GPU addresses at the staging
+surface's pages. From the next frame the GPU copy of step 1 writes the
+frame straight into the staging surface, and step 2 only cleans and
+invalidates the CPU caches over the rows dxgkrnl reads (DC CIVAC). At
+2560x1440 that is a 14.7 MB read and write at DISPATCH_LEVEL less per
+frame. Staging surfaces get the GPU copy surface's pitch (4 bytes a
+pixel padded to 64) so that any width can be paired.
+
+A staging surface that two GPU copy surfaces present into is never
+paired. A pairing is undone, with a wait for the GPU, when either
+surface's pages change or go; the window's own next present undoes it
+when it moves to another staging surface, copying its last frame back.
+If a staging surface goes between a frame's GPU copy and its present,
+that one present shows the window's previous frame. Counters: `T_Present*`
+in the registry trace (`T_PresentWhy<n>` by `MWP_WHY_*` in
+`present_calc.h`), and `m5test perf`'s "blt and fill presents ... in
+place". Decisions and the protocol: `present_calc.h`, `tests/present-host`.
+
+What is not possible here, and why:
+
+- A GPU blit into the window's surface in DWM. With redirection, a blt
+  model window's frame reaches DWM through dxgkrnl's CPU copy out of the
+  staging surface (step 3) into a bitmap the driver never sees.
+- Queuing the blt behind the GPU instead of the UMD's wait. `pfnPresentCb`
+  blocks until step 3 is done anyway (40 ms of it was measured in Edge's
+  GPU process on 2026-11-27), so the presenting thread would wait in
+  dxgkrnl instead of in the UMD. `SubmitCommand` runs at DISPATCH_LEVEL
+  and the Mali has no copy engine: a copy the KMD queued itself would be
+  a shader job the KMD builds.
+- Skipping step 3 needs a flip model swap chain, which is the program's
+  choice: DirectComposition (Edge's default) and FLIP_* swap chains
+  already have no copy at all.
+
+Board measurement (not done yet): Edge 158 maximized at 2560x1440 with
+`--disable-direct-composition`, scrolling a long page 30 pixels a frame
+for 12 s, frames a second and median frame time, three runs with
+`PresentInPlace` absent and three with 0 (it is read at adapter start:
+reboot between). 2026-11-27 with the copy: 32.4 frames a second, 33 ms.
+Alongside, `m5test perf 10`: "blt and fill presents N, X us each; M of
+them in place" (X should fall from milliseconds to the cache maintenance
+alone, M close to N) and "KMD blt presents ... MB" near 0. A second
+load: `presenttest discard 10` (tools/windows), colour and presents a
+second. Check the window shows no stale frame after resizing, moving to
+another monitor and minimizing and restoring.
 
 ## Stage 2: the VOP2 scans out the primary
 
