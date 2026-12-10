@@ -23,6 +23,7 @@
 #include "scale.h"
 #include "dual_calc.h"
 #include "dp_calc.h"
+#include "present_calc.h"
 
 /* The adapter's own power and ACPI target (video.h; dispmprt.h has it in newer WDKs). */
 #ifndef DISPLAY_ADAPTER_HW_ID
@@ -87,6 +88,19 @@ typedef struct _MW_ALLOCATION {
     LIST_ENTRY Live;
     ULONG64 Serial;
     volatile LONG Pins;
+    /* PresentInPlace (present_calc.h, command.c). On the UMD's GPU copy
+     * surface: the staging surface whose first PairPages pages its GPU
+     * addresses show instead of its own (NULL: its own) and that one's
+     * serial, and a generation that changes whenever a pairing is made or
+     * undone. On a staging surface: the GPU copy surface paired with it.
+     * Changed under MmuLock and LiveLock both, read under either. The
+     * notes, of who presents into what, only under MmuLock. */
+    struct _MW_ALLOCATION *PairDst, *PairSrc;
+    ULONG64 PairDstSerial;
+    ULONG PairPages;
+    ULONG PairGen;
+    MWP_SRC_NOTE SrcNote;
+    MWP_DST_NOTE DstNote;
 } MW_ALLOCATION;
 
 /* One process's GPU memory (memory.c). Pid 0 is a free entry. */
@@ -350,6 +364,12 @@ typedef struct _MW_PRESENT_OP {
     RECT SrcRect, DstRect;
     ULONG NumRects;             /* 0: DstRect alone */
     RECT Rects[MW_MAX_RECTS];   /* destination sub-rectangles */
+    /* PresentInPlace (present_calc.h): the GPU wrote the frame into Dst
+     * through Src's GPU addresses (InPlace, with Src's PairGen then), or
+     * Src was paired with Dst at this DxgkDdiPresent, so the copy is
+     * followed by cleaning Dst's lines out of the CPU caches (CleanDst). */
+    BOOLEAN InPlace, CleanDst;
+    ULONG PairGen;
 } MW_PRESENT_OP;
 
 typedef struct _MW_DMA_PRIVATE {
@@ -682,6 +702,16 @@ struct _MW_ADAPTER {
     ULONG Patches, PatchAllocations, PatchPatchLocations, PatchSegment0;
     ULONG PresentBlts, PresentFills, PresentSkips;
     ULONG64 PatchAddress0;
+    /* PresentInPlace (command.c): the setting; blt presents done in place,
+     * pairings made and undone, in-place presents found undone at
+     * submission (copied), copies made when a pairing was undone, and
+     * why presents were not in place (MWP_WHY_*). Drains: waits for the
+     * GPU after a pairing was undone, the longest in ms, and those that
+     * gave up after 2 s. */
+    ULONG PresentInPlaceOn;
+    ULONG PresentInPlace, PresentPairs, PresentUnpairs, PresentStale, PresentFixups;
+    ULONG PresentWhy[MWP_WHY_COUNT];
+    ULONG PresentDrains, PresentDrainMaxMs, PresentDrainTimeouts;
 
     /* Where the time goes (MW_ESCAPE_STATS_DATA has the meanings): sums in
      * performance-counter ticks, and the moments they are measured from. */
@@ -970,6 +1000,11 @@ void MwCopyForget(MW_ADAPTER *A, struct _MW_ALLOCATION *Alloc, BOOLEAN Freed);
 void MwAllocLive(MW_ADAPTER *A, struct _MW_ALLOCATION *Alloc);
 void MwAllocDead(MW_ADAPTER *A, struct _MW_ALLOCATION *Alloc);
 void MwAllocNoPages(MW_ADAPTER *A, struct _MW_ALLOCATION *Alloc);
+/* PresentInPlace: an allocation's pages change or go (MAP, UNMAP,
+ * destroy). Under MmuLock; TRUE: the caller calls MwPresentDrain after
+ * letting go of it, before the pages go back to VidMm. */
+BOOLEAN MwPresentForgetLocked(MW_ADAPTER *A, struct _MW_ALLOCATION *Alloc);
+void MwPresentDrain(MW_ADAPTER *A);
 void MwDcClean(PVOID Va, SIZE_T Length);            /* cache.asm */
 void MwDcCleanInvalidate(PVOID Va, SIZE_T Length);
 void MwCommandStop(MW_ADAPTER *A);

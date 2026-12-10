@@ -320,12 +320,16 @@ static void FreeAllocation(MW_ADAPTER *A, MW_ALLOCATION *Alloc)
     MemDestroyed(A, Alloc);
     MwCopyForget(A, Alloc, TRUE);
     ExAcquireFastMutex(&A->MmuLock);
+    /* PresentInPlace: no GPU copy surface shows these pages any more. */
+    BOOLEAN drain = MwPresentForgetLocked(A, Alloc);
     MwScanUnmap(A, Alloc);
     if (Alloc->Mapped && A->GpuUp)
         MkMmuUnmapPages(&A->Gpu, Alloc->GpuVa, Alloc->Pages);
     if (Alloc->GpuVa != 0 && A->GpuUp)
         MkVaFree(&A->Gpu, Alloc->GpuVa, Alloc->Pages);
     ExReleaseFastMutex(&A->MmuLock);
+    if (drain)
+        MwPresentDrain(A);
     ExFreePoolWithTag(Alloc, MW_TAG);
 }
 
@@ -469,6 +473,13 @@ NTSTATUS APIENTRY MwGetStandardAllocationDriverData(IN_CONST_HANDLE hAdapter,
     out->Width = w;
     out->Height = h;
     out->Pitch = w * 4;
+    /* PresentInPlace: the staging surface's rows as the UMD's GPU copy
+     * surface has them (Mesa patch 0088 pads the pitch to 64 bytes), so
+     * that one can be paired with the other at any width
+     * (present_calc.h). dxgkrnl takes the pitch from here. */
+    if (Arg->StandardAllocationType == D3DKMDT_STANDARDALLOCATION_STAGINGSURFACE &&
+        ((MW_ADAPTER *)hAdapter)->PresentInPlaceOn)
+        out->Pitch = MwPresentPitch(w);
     out->Format = (mw_u32)f;
     out->Size = (mw_u64)out->Pitch * h;
     if (pitch != NULL)
@@ -560,6 +571,8 @@ static NTSTATUS BuildPaging1x(MW_ADAPTER *a, DXGKARG_BUILDPAGINGBUFFER *Arg)
             pages = alloc->Pages;
         PPFN_NUMBER pfn = MmGetMdlPfnArray(Arg->MapApertureSegment.pMdl) + Arg->MapApertureSegment.MdlOffset;
         ExAcquireFastMutex(&a->MmuLock);
+        /* PresentInPlace: a pairing made with the pages it had is undone. */
+        BOOLEAN drain = MwPresentForgetLocked(a, alloc);
         st = MkMmuMapPages(&a->Gpu, alloc->GpuVa, pfn, pages, (alloc->Flags & MW_ALLOC_NOEXEC) != 0);
         alloc->Mapped = NT_SUCCESS(st);
         MemResident(a, alloc, alloc->Mapped);
@@ -569,6 +582,8 @@ static NTSTATUS BuildPaging1x(MW_ADAPTER *a, DXGKARG_BUILDPAGINGBUFFER *Arg)
         if (alloc->Mapped)
             MwScanMap(a, alloc, pfn, pages);
         ExReleaseFastMutex(&a->MmuLock);
+        if (drain)
+            MwPresentDrain(a);
         /* Cached pages: VidMm filled them through the CPU's caches, and a
          * dirty line written back later would land on what the GPU has
          * drawn since. To memory now, and out of the caches. */
@@ -595,6 +610,9 @@ static NTSTATUS BuildPaging1x(MW_ADAPTER *a, DXGKARG_BUILDPAGINGBUFFER *Arg)
             return STATUS_SUCCESS;
         a->Unmaps++;
         ExAcquireFastMutex(&a->MmuLock);
+        /* PresentInPlace: no GPU copy surface shows these pages any more,
+         * and the GPU is done with them before VidMm has them back. */
+        BOOLEAN drain = MwPresentForgetLocked(a, alloc);
         MwScanUnmap(a, alloc);
         if (alloc->Mapped)
             MkMmuUnmapPages(&a->Gpu, alloc->GpuVa, alloc->Pages);
@@ -602,6 +620,8 @@ static NTSTATUS BuildPaging1x(MW_ADAPTER *a, DXGKARG_BUILDPAGINGBUFFER *Arg)
         alloc->MdlPages = 0;
         MemResident(a, alloc, FALSE);
         ExReleaseFastMutex(&a->MmuLock);
+        if (drain)
+            MwPresentDrain(a);
         /* VidMm keeps the pages until this returns: the video decoder lets
          * go of them now (vdecexport.c) */
         MwVdecGone(a, alloc, MW_VDEC_GONE_UNMAP);

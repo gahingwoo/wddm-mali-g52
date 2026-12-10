@@ -285,8 +285,11 @@ typedef struct _MW_ESCAPE_STATS_DATA {
     mw_u64 PresentBltTicks;             /* blt and fill presents on the CPU */
     mw_u64 VsyncTicks;                  /* between emulated vsyncs; with Vsyncs, the period */
     mw_u32 FlipCopyMaxUs, FlipWaitMaxUs, JobMaxUs, VsyncGapMaxUs;
-    /* Flips that arrived while a job chain was running or queued. */
-    mw_u32 FlipsWhileBusy, Reserved1;
+    /* Flips that arrived while a job chain was running or queued; and of
+     * the blt presents (PresentBlts), those done in place: the GPU had
+     * written the frame into the destination already (PresentInPlace, 0
+     * from a driver without it). */
+    mw_u32 FlipsWhileBusy, PresentInPlace;
     /* Preemption (setting TimeSlice; 0 from a driver without it, or with
      * it off). Counts since the driver started. */
     mw_u32 TimeSliceMs;                 /* the setting in effect; 0 off */
