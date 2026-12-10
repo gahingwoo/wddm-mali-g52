@@ -1742,7 +1742,7 @@ jobs:
           Push-Location build
           & $cc '@abi-flags.rsp' ..\gcc\check.c /Fe:..\abi\check.exe /link /SUBSYSTEM:CONSOLE
           if ($LASTEXITCODE) { Pop-Location; throw 'check.c did not build' }
-          & $cc '@abi-flags.rsp' ..\tests\valhall-pack\cs.c /Fe:..\abi\cs.exe /link /SUBSYSTEM:CONSOLE @libs advapi32.lib ole32.lib shell32.lib dbghelp.lib ws2_32.lib
+          & $cc '@abi-flags.rsp' ..\tests\valhall-pack\cs.c /Fe:..\abi\cs.exe /link /SUBSYSTEM:CONSOLE @libs advapi32.lib ole32.lib shell32.lib dbghelp.lib ws2_32.lib synchronization.lib
           if ($LASTEXITCODE) { Pop-Location; throw 'cs.c did not build' }
           Pop-Location
           .\abi\check.exe > abi\pack.txt
@@ -1823,9 +1823,11 @@ jobs:
             }
             Pop-Location
             Write-Host "${tag}: exit code $code"
+            # Out-Host: anything left in the pipeline would become part of
+            # the return value.
             Get-ChildItem $dir -Filter "$tag*" | ForEach-Object {
-              if ($_.Name -match '\.(out|err)$') { Get-Content $_.FullName | Select-Object -Last 40 }
-              if ($_.Name -match '-(crash|hang)\.txt$') { Get-Content $_.FullName | Select-String -NotMatch 'NatVis|ModLoad' | Select-Object -Last 80 }
+              if ($_.Name -match '\.(out|err)$') { Get-Content $_.FullName | Select-Object -Last 40 | Out-Host }
+              if ($_.Name -match '-(crash|hang)\.txt$') { Get-Content $_.FullName | Select-String -NotMatch 'NatVis|ModLoad' | Select-Object -Last 80 | Out-Host }
             }
             return $code
           }
@@ -1851,7 +1853,7 @@ jobs:
             Write-Host "---- $($dumps[0].Name), first 120 lines ----"
             Get-Content $dumps[0].FullName -TotalCount 120
             $txt = Get-Content ($dumps | ForEach-Object FullName) -Raw
-            foreach ($k in 'RUN_IDVS', 'RUN_FRAGMENT', 'FINISH_TILING', 'FLUSH_CACHE', 'SYNC_ADD', 'Fragment Job', 'Tiler Job', 'Vertex Job') {
+            foreach ($k in 'RUN_IDVS', 'RUN_FRAGMENT', 'FINISH_TILING', 'FINISH_FRAGMENT', 'FLUSH_CACHE2', 'HEAP_OPERATION', 'Fragment Job', 'Tiler Job') {
               Write-Host ("{0,-14} {1}" -f $k, ([regex]::Matches($txt, [regex]::Escape($k))).Count)
             }
           }
