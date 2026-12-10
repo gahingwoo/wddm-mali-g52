@@ -24,6 +24,9 @@ typedef int64_t LONG64;
 typedef size_t SIZE_T;
 typedef uintptr_t ULONG_PTR, PFN_NUMBER, *PPFN_NUMBER;
 typedef const wchar_t *PCWSTR;
+typedef wchar_t WCHAR;
+typedef int64_t LONGLONG;
+typedef void *PDEVICE_OBJECT;
 typedef uint8_t KIRQL;
 typedef void *HANDLE, *PETHREAD, *WDFDEVICE, *WDFINTERRUPT, *WDFKEY;
 typedef union { int64_t QuadPart; } PHYSICAL_ADDRESS, LARGE_INTEGER, *PLARGE_INTEGER;
@@ -40,6 +43,9 @@ typedef struct { const wchar_t *Buffer; } UNICODE_STRING;
 #define STATUS_INSUFFICIENT_RESOURCES   ((NTSTATUS)0xC000009A)
 #define STATUS_DEVICE_NOT_READY         ((NTSTATUS)0xC00000A3)
 #define STATUS_DEVICE_CONFIGURATION_ERROR ((NTSTATUS)0xC0000182)
+#define STATUS_NOT_SUPPORTED            ((NTSTATUS)0xC00000BB)
+#define STATUS_BUFFER_TOO_SMALL         ((NTSTATUS)0xC0000023)
+#define ARRAYSIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define NT_SUCCESS(s) ((NTSTATUS)(s) >= 0)
 
 #define CTL_CODE(t, f, m, a) (((t) << 16) | ((a) << 14) | ((f) << 2) | (m))
@@ -153,6 +159,22 @@ PVOID MmMapLockedPagesSpecifyCache(PMDL m, int mode, MEMORY_CACHING_TYPE c, PVOI
 void MmUnmapLockedPages(PVOID va, PMDL m);
 PVOID MmMapIoSpaceEx(PHYSICAL_ADDRESS pa, SIZE_T n, ULONG prot);
 void MmUnmapIoSpace(PVOID va, SIZE_T n);
+
+/* ---- the PDO's hardware IDs (common/malisoc.c) ---- */
+typedef enum { DevicePropertyHardwareID = 1 } DEVICE_REGISTRY_PROPERTY;
+NTSTATUS IoGetDeviceProperty(PDEVICE_OBJECT pdo, DEVICE_REGISTRY_PROPERTY p, ULONG len, PVOID buf, PULONG out);
+
+/* ---- what the tests see of MMIO outside the GPU (mock.c): every
+ * MmMapIoSpaceEx and every read through such a mapping, by physical
+ * address. The two PMUs malisoc.c knows are pages of their own. ---- */
+#define MOCK_LOG 256
+extern ULONG64 mock_map_pa[MOCK_LOG], mock_read_pa[MOCK_LOG];
+extern int mock_maps, mock_reads;
+extern ULONG mock_pmu_rk3576[1024], mock_pmu_rk3568[1024];
+extern const wchar_t *mock_hwids;      /* REG_MULTI_SZ */
+extern ULONG mock_hwids_bytes;
+void mock_log_reset(void);
+void mock_note_read(volatile ULONG *p);
 
 /* ---- registers: the simulated GPU sees every access in its window ---- */
 ULONG READ_REGISTER_ULONG(volatile ULONG *p);

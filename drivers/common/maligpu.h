@@ -11,12 +11,9 @@
  */
 #pragma once
 #include <ntddk.h>
+#include "malisoc.h"
 
 /* ---- registers (names and offsets as in Linux panfrost_regs.h) ---- */
-#define PMU_PA                  0x27380000ULL
-#define PMU_ACK0                0x120
-#define PMU_STATUS0             0x230
-
 #define GPU_ID                  0x000
 #define GPU_L2_FEATURES         0x004
 #define GPU_CORE_FEATURES       0x008
@@ -159,6 +156,9 @@ typedef struct _GPU_FEATURES {
 typedef void (*MK_LOG_FN)(void *Owner, PCWSTR Name, ULONG Value);
 
 typedef struct _MK_GPU {
+    /* The SoC (malisoc.h), set by the owning driver before MkGpuInit;
+     * NULL: MkGpuInit refuses and touches nothing. */
+    const MK_SOC *Soc;
     volatile ULONG *Regs;
     SIZE_T RegsLength;
     BOOLEAN Ready;              /* powered and AS0 live: registers may be touched */

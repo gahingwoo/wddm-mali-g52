@@ -198,14 +198,61 @@ PVOID MmMapLockedPagesSpecifyCache(PMDL m, int mode, MEMORY_CACHING_TYPE c, PVOI
 
 void MmUnmapLockedPages(PVOID va, PMDL m) { (void)va; (void)m; }
 
-/* The PMU: all zero reads as "PD_GPU on, bus not idle". */
-static ULONG pmu[1024];
+/* The PMUs: all zero reads as "PD_GPU on, bus not idle". Anything else
+ * mapped gets a page of its own, and the tests see that it happened. */
+ULONG mock_pmu_rk3576[1024], mock_pmu_rk3568[1024];
+static ULONG other[1024];
+static const struct { ULONG64 Pa; ULONG *Page; } pages[] = {
+    { 0x27380000ULL, mock_pmu_rk3576 },
+    { 0xFDD90000ULL, mock_pmu_rk3568 },
+    { 0, other },
+};
+ULONG64 mock_map_pa[MOCK_LOG], mock_read_pa[MOCK_LOG];
+int mock_maps, mock_reads;
+const wchar_t *mock_hwids;
+ULONG mock_hwids_bytes;
+
+void mock_log_reset(void)
+{
+    mock_maps = mock_reads = 0;
+    memset(mock_pmu_rk3576, 0, sizeof(mock_pmu_rk3576));
+    memset(mock_pmu_rk3568, 0, sizeof(mock_pmu_rk3568));
+}
+
 PVOID MmMapIoSpaceEx(PHYSICAL_ADDRESS pa, SIZE_T n, ULONG prot)
 {
-    (void)pa; (void)n; (void)prot;
-    return pmu;
+    (void)n; (void)prot;
+    if (mock_maps < MOCK_LOG)
+        mock_map_pa[mock_maps++] = (ULONG64)pa.QuadPart;
+    for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++)
+        if (pages[i].Pa == (ULONG64)pa.QuadPart || pages[i].Pa == 0)
+            return pages[i].Page;
+    return other;
 }
 void MmUnmapIoSpace(PVOID va, SIZE_T n) { (void)va; (void)n; }
+
+void mock_note_read(volatile ULONG *p)
+{
+    for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
+        uintptr_t off = (uintptr_t)p - (uintptr_t)pages[i].Page;
+        if (off < sizeof(other) && mock_reads < MOCK_LOG) {
+            mock_read_pa[mock_reads++] = (pages[i].Pa ? pages[i].Pa : 0xDEAD0000ULL) + off;
+            return;
+        }
+    }
+}
+
+NTSTATUS IoGetDeviceProperty(PDEVICE_OBJECT pdo, DEVICE_REGISTRY_PROPERTY p, ULONG len, PVOID buf, PULONG out)
+{
+    (void)pdo;
+    if (p != DevicePropertyHardwareID || mock_hwids == NULL)
+        return STATUS_UNSUCCESSFUL;
+    *out = mock_hwids_bytes;
+    if (len < mock_hwids_bytes)
+        return STATUS_BUFFER_TOO_SMALL;
+    memcpy(buf, mock_hwids, mock_hwids_bytes);
+    return STATUS_SUCCESS;
+}
 
 /* ---- bitmaps ---- */
 
