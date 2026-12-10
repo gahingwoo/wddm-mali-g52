@@ -1966,6 +1966,7 @@ static NTSTATUS APIENTRY MwEscape(IN_CONST_HANDLE hAdapter, const DXGKARG_ESCAPE
             ExReleaseFastMutex(&a->UmdLock);
             MwLog(a, L"T_UmdReports", a->UmdReports);
             MwLog(a, L"T_UmdFlags", UmdFlags(a));
+            MwLog(a, L"T_PatchList", a->PatchEvery ? 1 : 0);
             for (ULONG k = 0; k < MW_UMD_KINDS; k++) {
                 WCHAR n[48];
                 UNICODE_STRING us;
