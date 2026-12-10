@@ -7,6 +7,7 @@
  *   HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7402\0\Device Parameters
  */
 #include "malikm.h"
+#include "../common/malisoc_km.h"
 
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD MkEvtDeviceAdd;
@@ -48,6 +49,8 @@ NTSTATUS MkEvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST T
              * refused rather than believed. */
             if (!MkSocGpuRegsOk(dev->Gpu.Soc, (ULONG64)d->u.Memory.Start.QuadPart, d->u.Memory.Length)) {
                 MkLog(dev, L"SocGpuPaMismatch", d->u.Memory.Start.LowPart);
+                MkSocLogRefusal(WdfDeviceWdmGetDeviceObject(Device), STATUS_DEVICE_CONFIGURATION_ERROR,
+                                L"malikm: GPU0's register block is not where its SoC has the GPU; refused");
                 return STATUS_DEVICE_CONFIGURATION_ERROR;
             }
             dev->Gpu.RegsLength = d->u.Memory.Length;
@@ -253,8 +256,11 @@ NTSTATUS MkEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
      * before anything is mapped. */
     dev->Gpu.Soc = MkSocFromPdo(WdfDeviceWdmGetPhysicalDevice(device));
     MkLog(dev, L"Soc", dev->Gpu.Soc != NULL ? dev->Gpu.Soc->Id : 0);
-    if (dev->Gpu.Soc == NULL)
+    if (dev->Gpu.Soc == NULL) {
+        MkSocLogRefusal(WdfDeviceWdmGetDeviceObject(device), STATUS_NOT_SUPPORTED,
+                        L"malikm: GPU0's hardware ID is not RKCP7402 (RK3576) or RKCP6402 (RK3566); refused");
         return STATUS_NOT_SUPPORTED;
+    }
     ExInitializeFastMutex(&dev->Lock);
     KeInitializeSpinLock(&dev->QueueLock);
     InitializeListHead(&dev->Queue);
