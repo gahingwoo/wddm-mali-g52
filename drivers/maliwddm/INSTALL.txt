@@ -33,7 +33,8 @@ Where it has run
   HDMI), and earlier the ArmSoM CM5-IO, under Windows 11 23H2, with
   edk2-rk3576 firmware (which powers the GPU and describes it in ACPI as
   ACPI\RKCP7402). Without that firmware there is no device for the INF to
-  bind.
+  bind. The INF also binds ACPI\RKCP6402, the RK3566 of the TaishanPi 1M
+  with edk2-rockchip in ACPI mode; not board-tested (docs/RK3566.md).
 
 Requirements
 

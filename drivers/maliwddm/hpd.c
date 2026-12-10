@@ -81,7 +81,14 @@ void MwHpdSettings(MW_ADAPTER *A)
      * MwHpdLevelFor). The panel is known by GPU0's second memory resource,
      * which the firmware adds only for a lit DSI panel (backlight.c);
      * MwBacklightStart, which maps it, runs later. Trace: Hpd_LevelFrom 0
-     * from the setting, 1 the HDMI boot's default, 2 the panel's. */
+     * from the setting, 1 the HDMI boot's default, 2 the panel's, 3 a SoC
+     * without the RK3576's display hardware (malisoc.h), where whatever
+     * HdmiHpd says the level is 0 and nothing here runs. */
+    if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY)) {
+        H->Level = 0;
+        MwLog(A, L"Hpd_LevelFrom", 3);
+        return;
+    }
     {
         ULONG set = MwSetting(A, L"HdmiHpd", MW_HPD_UNSET);
         BOOLEAN panel = set == MW_HPD_UNSET && MwBacklightPresent(A);

@@ -85,6 +85,7 @@
     <ClCompile Include="vdecexport.c" />
     <ClCompile Include="vdecproxy.c" />
     <ClCompile Include="..\common\maligpu.c" />
+    <ClCompile Include="..\common\malisoc.c" />
   </ItemGroup>
 
   <!-- DC CVAC / DC CIVAC, which have no compiler intrinsic (armasm64) -->
