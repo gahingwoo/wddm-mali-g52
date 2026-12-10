@@ -42,7 +42,7 @@ env:
   PKGCONF_TAG: pkgconf-2.3.0
   BINDGEN_VER: 0.71.1
   # Bumped by hand to throw a cache away.
-  DEPS_REV: '2'
+  DEPS_REV: '3'
 
 jobs:
   linux:
