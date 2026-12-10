@@ -222,11 +222,15 @@ call(int fd, DWORD code, void *buf, DWORD len)
  * the frontend (d3d10_gdi.c has the same numbers). Sums are per process, not
  * per device: the process that presents full frames is the one of interest.
  */
-#define PERF_STAGES 11
+#define PERF_STAGES 14
 static const char *const perf_names[PERF_STAGES] = {
    "flush", "readback-map", "readback-copy", "primary-copy", "present-cb",
    "rotate", "submit", "gpu-wait", "idle-in-present", "bo-create",
    "bo-wait",  /* WAIT_BO on the BO's own submission's event (the shim's own stage) */
+   /* The parts of a submission (the shim's own): building the allocation
+    * list, pfnRenderCb alone, and the completion event with its
+    * SignalSynchronizationObject2. "submit" is the last two. */
+   "list", "render-cb", "signal",
 };
 static struct {
    volatile LONG64 ticks;
@@ -817,36 +821,8 @@ static struct {
    KMT_FN CreatePagingQueue, MakeResident;
 } kmt;
 
-struct wbo {
-   D3DKMT_HANDLE h;
-   uint64_t size, va;
-   void *cpu;
-   uint64_t listed;     /* submit that last put it in the allocation list */
-   uint64_t used;       /* wseq of the last submission that named it; 0 none */
-   /* The allocation of a runtime resource (a shared resource, created here
-    * or opened from another process): the runtime resource and the runtime
-    * device it belongs to. Such an allocation is given back through the
-    * resource (malikm_shared_destroy), never by handle at GEM_CLOSE. */
-   void *rt_resource;
-   HANDLE rt_device;
-   /* Given back already, while Panfrost still holds the BO: kept out of
-    * every allocation list until its GEM_CLOSE. */
-   int released;
-   /* A primary Panfrost renders into (malikm_primary_begin_create). Listed
-    * only in the submissions that name it: a job that does not draw to a
-    * primary has no business holding a reference on one the display is
-    * flipping to or from. */
-   int primary;
-   /* The BO of a decoder output texture (malikm_vdec_mark): exportable, so
-    * that Panfrost keeps this BO for the texture and does not cache it. */
-   int vdec;
-   /* Opened from another process (a surface the compositor reads). */
-   int opened;
-   /* The surface a window's blt present is copied into and maliwddm blts
-    * from (malikm_present_begin_create): exportable, like vdec, so that
-    * Panfrost marks it shared and neither caches nor replaces its BO. */
-   int present;
-};
+/* struct wbo and the allocation list of a render (wlist_build). */
+#include "malikm_wlist.h"
 static struct wbo *wbo;
 static uint32_t wbo_cap;
 
@@ -857,7 +833,7 @@ static uint32_t wbo_cap;
  * submitted just before it. Under wddm_lock.
  */
 #define SUBMIT_NOTES 8
-#define SUBMIT_NOTE_SHARED 4
+#define SUBMIT_NOTE_SHARED WLIST_SHARED
 static struct submit_note {
    HANDLE device;
    DWORD tick;
@@ -1611,9 +1587,11 @@ w_render_inner(UINT commandLength, UINT allocations)
       r.hContext = ddi.context;
       r.CommandLength = commandLength;
       r.NumAllocations = allocations;
+      unsigned long long cb_t0 = malikm_perf_now();
       cb_begin("Render", allocations);
       cb_flight_b = commandLength;
       HRESULT rhr = cb_end("Render", ddi.cb.pfnRenderCb(ddi.device, &r), allocations, commandLength);
+      malikm_perf_add(12 /* render-cb */, cb_t0);
       if (rhr < 0) {
          /* A failed submission is where a device the runtime removes would
           * show first (Edge's GPU process, 2026-11-22): always in the log. */
@@ -1631,6 +1609,7 @@ w_render_inner(UINT commandLength, UINT allocations)
       wpatch_size = r.NewPatchLocationListSize;
 
       /* A CPU event the scheduler sets when the context gets here. */
+      unsigned long long sig_t0 = malikm_perf_now();
       HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
       if (ev) {
          D3DDDICB_SIGNALSYNCHRONIZATIONOBJECT2 sig = {0};
@@ -1644,10 +1623,12 @@ w_render_inner(UINT commandLength, UINT allocations)
                CloseHandle(ddi.last_event);
             ddi.last_event = ev;
             ddi.last_unsignalled = 0;
+            malikm_perf_add(13 /* signal */, sig_t0);
             return 0;
          }
          CloseHandle(ev);
       }
+      malikm_perf_add(13 /* signal */, sig_t0);
       if (!ddi.last_unsignalled || trace_on())
          fprintf(stderr, "malikm-wddm: no completion event for this submission;"
                  " waits poll the KMD until it catches up\n");
@@ -1800,14 +1781,6 @@ merge_on(void)
    return f != 0xFFFFFFFFu && (f & MW_UMD_FLAG_VALID) && (f & MW_UMD_FLAG_MERGE_SUBMIT);
 }
 
-/* The chains of one render. */
-struct wchain {
-   uint64_t jc;
-   unsigned slot;               /* 0 fragment, 1 vertex/tiler/compute */
-   const uint32_t *bos;
-   uint32_t n;
-};
-
 static struct wbo *wddm_bo(uint32_t h);
 
 /*
@@ -1836,49 +1809,54 @@ open_read(void)
    return on;
 }
 
+/*
+ * UmdSkipCachedBos (on unless 0, handed out as MW_UMD_FLAG_SKIP_CACHED;
+ * off until the KMD's first answer, and off with a KMD that predates it):
+ * BOs in Panfrost's BO cache stay out of the residency part of the list.
+ *
+ * Each render's allocation list costs CPU in dxgkrnl, VidMm and the KMD
+ * for every entry (one patch location each). DWM listed 220 to 240 a
+ * render at 290 to 330 us of pfnRenderCb (TaishanPi 3M, 2026-11-23), with
+ * the GPU 12 to 15% busy: the desktop is bound by that. Some of those are
+ * free buffers that Panfrost keeps for reuse (panfrost_bo_cache_put marks
+ * them DONTNEED, and _fetch marks them WILLNEED before using one again);
+ * how many is what a board run of this switch shows.
+ */
+static int
+skip_cached_on(void)
+{
+   uint32_t f = mali_count_flags();
+   return f != 0xFFFFFFFFu && (f & MW_UMD_FLAG_VALID) && (f & MW_UMD_FLAG_SKIP_CACHED);
+}
+
+/* For the log: what the residency part of the lists left out. */
+static struct {
+   uint64_t renders, listed, cached_left_out, no_room;
+} wlist_stats;
+
 /* One render with these chains, in order: their BOs first, then every other
- * live BO. Under wddm_lock. */
+ * live BO (wlist_build). Under wddm_lock. */
 static int
 wsubmit(const struct wchain *c, unsigned chains)
 {
    static uint64_t mark;
-   uint32_t n = 0, named, shared_named = 0;
+   struct wlist_result lr;
+   uint32_t n, named, shared_named;
    unsigned slow_slot = c[0].slot;
    uint64_t slow_t0;
+   unsigned long long list_t0;
    NTSTATUS st;
+   int built;
 
    if ((size_t)chains * sizeof(MW_COMMAND) > wcmd_size)
       return -MK_E2BIG;
    mark++;
-   memset(submit_note_shared, 0, sizeof(submit_note_shared));
-   for (unsigned k = 0; k < chains; k++) {
-      for (uint32_t i = 0; i < c[k].n; i++) {
-         struct wbo *bo = wddm_bo(c[k].bos[i]);
-         if (!bo)
-            return -MK_ENOENT;
-         if (bo->listed == mark || bo->released)
-            continue;
-         if (n == walloc_size)
-            return -MK_E2BIG;
-         bo->listed = mark;
-         if (bo->rt_resource) {
-            if (shared_named < SUBMIT_NOTE_SHARED)
-               submit_note_shared[shared_named] = bo->h;
-            shared_named++;
-         }
-         memset(&walloc[n], 0, sizeof(walloc[n]));
-         walloc[n].hAllocation = bo->h;
-         /* Written, except a surface opened from another process. */
-         walloc[n].WriteOperation = !(bo->opened && open_read());
-         n++;
-      }
-   }
-   /* Every other live BO too. Linux's panfrost maps a BO into the GPU
-    * VM when it is created, so a job may touch BOs it does not name,
-    * and Mesa relies on that. VidMm only pages in (and maliwddm only
+   /* Every other live BO is listed too. Linux's panfrost maps a BO into
+    * the GPU VM when it is created, so a job may touch BOs it does not
+    * name, and Mesa relies on that. VidMm only pages in (and maliwddm only
     * maps) what is in the allocation list, so such a job faulted: PE,
-    * 2026-10-17, two read translation faults (0x4002c3) at 0xa131000,
-    * the first byte of a 64 KiB BO, in every present.exe run.
+    * 2026-10-17, two read translation faults (0x4002c3) at 0xa131000, the
+    * first byte of a 64 KiB BO, in every present.exe run.
     *
     * Not the allocations of runtime resources (shared, created here or
     * opened from another process, and primaries): those are pipe
@@ -1890,23 +1868,46 @@ wsubmit(const struct wchain *c, unsigned chains)
     * composition buffer just presented, eight times in a row, with no
     * failed callback in its log, and DWM gave up (0x8898008D).
     *
+    * Not, with UmdSkipCachedBos, the BOs in Panfrost's cache: nothing
+    * submitted while they are there touches them (wlist_build).
+    *
     * At WDDM 2.x the list does not make anything resident (MakeResident
     * at creation does, w_make_resident), but every allocation it names
     * must be resident; leaving runtime resources out names fewer. */
-   named = n;
-   for (uint32_t i = 0; i < wbo_cap && n < walloc_size; i++) {
-      struct wbo *bo = &wbo[i];
-      if (!bo->h || bo->released || bo->primary || bo->rt_resource || bo->listed == mark)
-         continue;
-      bo->listed = mark;
-      memset(&walloc[n], 0, sizeof(walloc[n]));
-      walloc[n].hAllocation = bo->h;
-      walloc[n].WriteOperation = 1;
-      n++;
+   list_t0 = malikm_perf_now();
+   built = wlist_build(wbo, wbo_cap, c, chains, mark, skip_cached_on(), open_read(),
+                       walloc, walloc_size, &lr);
+   malikm_perf_add(11 /* list */, list_t0);
+   if (built == WLIST_ENOENT)
+      return -MK_ENOENT;
+   if (built == WLIST_E2BIG)
+      return -MK_E2BIG;
+   n = (uint32_t)built;
+   named = lr.named;
+   shared_named = lr.shared_named;
+   memcpy(submit_note_shared, lr.shared, sizeof(submit_note_shared));
+   wlist_stats.renders++;
+   wlist_stats.listed += n;
+   wlist_stats.cached_left_out += lr.cached_left_out;
+   if (lr.no_room) {
+      /* Live BOs that jobs may touch without naming them, not in the list:
+       * at WDDM 1.3 VidMm may page them out under a running job. */
+      static uint32_t said;
+      if (said++ < 8 || trace_on())
+         DebugPrintf("submit: the allocation list (%u entries) had no room for %u more live BOs\n",
+                     walloc_size, lr.no_room);
+      wlist_stats.no_room += lr.no_room;
    }
+   if ((wlist_stats.renders & 4095) == 1)
+      DebugPrintf("submit: %llu renders, %.1f BOs listed each, %.1f left out each as cached"
+                  " (UmdSkipCachedBos %s), %llu left out for want of room\n",
+                  (unsigned long long)wlist_stats.renders,
+                  (double)wlist_stats.listed / (double)wlist_stats.renders,
+                  (double)wlist_stats.cached_left_out / (double)wlist_stats.renders,
+                  skip_cached_on() ? "on" : "off", (unsigned long long)wlist_stats.no_room);
    if (trace_on() && n != named)
-      fprintf(stderr, "malikm-wddm: submit names %u BOs, %u more listed for residency\n",
-              named, n - named);
+      fprintf(stderr, "malikm-wddm: submit names %u BOs, %u more listed for residency,"
+              " %u cached left out\n", named, n - named, lr.cached_left_out);
    MW_COMMAND *cmd = wcmd;
    for (unsigned k = 0; k < chains; k++) {
       cmd[k].Type = MW_CMD_JOB;
@@ -1935,8 +1936,11 @@ wsubmit(const struct wchain *c, unsigned chains)
             bo->used = wseq;
       }
    }
-   if (ddi.on && !ddi.last_unsignalled)
+   if (ddi.on && !ddi.last_unsignalled) {
+      unsigned long long ring_t0 = malikm_perf_now();
       wring_push(wseq, ddi.last_event);
+      malikm_perf_add(13 /* signal */, ring_t0);
+   }
    return 0;
 }
 
@@ -3270,9 +3274,19 @@ wddm_drm(uint32_t nr, uint8_t *b, uint32_t size)
       a->offset = bo->va;
       return 0;
    }
-   case MALIKM_NR_PANFROST_MADVISE:
-      ((struct drm_panfrost_madvise *)b)->retained = 1;
+   case MALIKM_NR_PANFROST_MADVISE: {
+      /* Panfrost's BO cache: DONTNEED as a free BO goes in, WILLNEED
+       * before one is used again. Nothing is ever purged here, so the
+       * BO is always retained. Whether it is in the cache decides only
+       * whether the residency part of an allocation list names it
+       * (wlist_build, UmdSkipCachedBos). */
+      struct drm_panfrost_madvise *a = (void *)b;
+      struct wbo *bo = wddm_bo(a->handle);
+      if (bo)
+         bo->cached = a->madv == PANFROST_MADV_DONTNEED;
+      a->retained = 1;
       return 0;
+   }
    case MALIKM_NR_PANFROST_WAIT_BO: {
       struct drm_panfrost_wait_bo *a = (void *)b;
       struct wbo *bo = wddm_bo(a->handle);

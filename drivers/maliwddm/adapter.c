@@ -1515,6 +1515,14 @@ static ULONG UmdFlags(MW_ADAPTER *A)
      * no stale or ghost rectangles were seen. */
     if (MwSetting(A, L"UmdCopyBatch", 1) != 0)
         f |= MW_UMD_FLAG_COPY_BATCH;
+    /* On unless 0, not yet measured on a board: every render listed every
+     * live BO, the free ones in Panfrost's BO cache too, and dxgkrnl,
+     * VidMm and Render spend CPU on each entry. A cached BO is touched by
+     * no job submitted while it is cached (Mesa marks it WILLNEED before
+     * reusing it), and the job that last used it listed it. 0 lists them
+     * again, as before. */
+    if (MwSetting(A, L"UmdSkipCachedBos", 1) != 0)
+        f |= MW_UMD_FLAG_SKIP_CACHED;
     return f;
 }
 
