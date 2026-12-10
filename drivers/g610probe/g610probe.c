@@ -508,7 +508,7 @@ NTSTATUS G610EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, WDF
     c->LogLen = 0;
     if (c->Log)
         c->Log[0] = 0;
-    PlatMsg(c, "g610probe " __DATE__ " " __TIME__ ": prepare");
+    PlatMsg(c, "g610probe: prepare");
     Log32(c, "Result", 0);
     Log32(c, "Step", 0);
 
