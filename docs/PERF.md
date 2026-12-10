@@ -58,7 +58,8 @@ user's session while a script drags an Explorer window in a circle.
   keeps the rate, not the phase: nothing ties it to the VOP2's real
   vertical blank.
 - One job chain runs at a time on the whole machine. Each render lists
-  every live buffer of the device (up to 256), and the KMD patches each.
+  every live buffer of the device (up to 256) except those in Panfrost's
+  BO cache, and the KMD patches each. See "The submit path".
 - A window's own present (not DWM's) is a read-back present: the UMD maps
   the back buffer (a GPU wait and an uncached read) and maliwddm copies it
   on the CPU into DWM's redirection surface. `UmdReadbackOneCopy` removes
@@ -76,6 +77,53 @@ behaviour when the file exists: `C:\mali\primary-copy` (copy the frame
 into a separate primary), `C:\mali\rotate-copy` (rotate by copying,
 implies `primary-copy`), `C:\mali\present-wait` (wait for the GPU before
 presenting a rendered-into primary). None is needed today.
+
+## The submit path
+
+A Panfrost SUBMIT becomes, in `win32-compat/malikm_drm.c` (`wsubmit`): an
+allocation list (`wlist_build`, `win32-compat/malikm_wlist.h`),
+`pfnRenderCb`, a CPU event with `SignalSynchronizationObject2`, and in
+the kernel `Render` (a patch location per allocation), VidMm's reference
+of every allocation, and `SubmitCommand`. `UmdMergeSubmit` (default since
+2026-11-23) sends a batch's two chains as one render.
+
+Where the time goes: during a drag DWM rendered 290 to 330 us a render
+with 220 to 240 BOs listed (2026-11-23, before merging); the GPU was 12
+to 15% busy. Building the list itself takes about 1 us on the host
+(`tests/wlist-host`, `make bench`), so nearly all of it is the runtime and
+the kernel, and the part that grows with the list is the target. Every
+live BO is listed because Mesa lets jobs touch BOs they do not name (the
+0x4002c3 faults of 2026-10-17), but a BO in Panfrost's BO cache is free:
+Panfrost marks it `PANFROST_MADV_DONTNEED` when it goes in and
+`WILLNEED` before it is used again, so no job submitted meanwhile touches
+it, and the job that last used it listed it.
+
+- `UmdSkipCachedBos` (default 1): cached BOs are left out of the list.
+  The flag is 0x10 in `m5test perf`'s switches.
+- `PatchList` (default 1): 0 writes no patch locations at WDDM 2.x, for
+  an A/B run of what they cost. At 1.3 they stay: VidMm pages in from
+  them.
+
+With `C:\mali\log` present the UMD log gets a `submit:` line every 4096
+renders (BOs listed and left out as cached per render) and `perf:` lines
+with `list`, `render-cb` and `signal` (the event, the signal call and its
+handle) as stages of `submit`. A `submit: the allocation list (256
+entries) had no room` line means live BOs went unlisted: a job touching
+one may fault at 1.3.
+
+Board check (TaishanPi 3M, the window drag of "How to collect evidence",
+three runs each way, `C:\mali\log` absent):
+
+    reg add "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7402\0\Device Parameters" /v UmdSkipCachedBos /t REG_DWORD /d 0 /f
+    (drag) m5test perf 15 > perf-skip0-<n>.txt; m5test prof 10 > prof-skip0-<n>.txt
+    reg delete "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7402\0\Device Parameters" /v UmdSkipCachedBos /f
+    (drag) m5test perf 15 > perf-skip1-<n>.txt; m5test prof 10 > prof-skip1-<n>.txt
+
+Compare `submit (pfnRenderCb)`: "BOs listed each" and "us each" for
+dwm.exe, `allocation-list entries per render` and the `Render` and `Patch`
+lines in `prof`, and `jobs failed` (must stay 0). No restart is needed;
+running processes take the change within a second. `PatchList` needs an
+adapter restart (reboot) each way.
 
 ## Stage 2: the VOP2 scans out the primary
 
@@ -422,9 +470,10 @@ After a TDR:
 - Nothing in Windows keeps the VOP2's clocks and power domain on.
   Display off and on, sleep and the bugcheck screen are not tested with
   scan-out on.
-- Every render lists every live BO (about 250) and the KMD patches each;
-  about 420 us per render. Listing only the named BOs would cut it but
-  risks eviction faults under memory pressure.
+- Every render lists every live BO not in Panfrost's cache and the KMD
+  patches each; with every BO listed (about 230) a render took 290 to
+  330 us. Listing only the named BOs would cut it further but lets VidMm
+  evict BOs that jobs touch without naming them.
 - `UpdateSubresource` on a texture a pending batch reads takes Panfrost's
   shadow path (a wait, a new BO, a CPU copy): 112 us each at 1.3, 240 us
   at 2.0.
