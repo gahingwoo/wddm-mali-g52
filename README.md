@@ -33,6 +33,7 @@ milestones ran on the ArmSoM CM5-IO. Switches and defaults:
 | OpenCL (rusticl) | board-tested | [OPENCL.md](docs/OPENCL.md) |
 | Vulkan 1.0 (panvk, not conformant, opt-in) | board-tested, windows at about 6 frames a second | [VULKAN.md](docs/VULKAN.md) |
 | DisplayPort over USB-C as a second display (`UsbcDp`) | off by default, not board-tested | [USBC-DP.md](docs/USBC-DP.md) |
+| RK3566 (TaishanPi 1M, `RKCP6402`): rendering on the Mali-G52 2EE, desktop copied into the firmware framebuffer | not board-tested | [RK3566.md](docs/RK3566.md) |
 
 Known limit: a heavy program makes the whole desktop wait.
 All docs: [docs/](docs/README.md).

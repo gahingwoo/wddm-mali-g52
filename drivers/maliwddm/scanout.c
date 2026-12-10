@@ -174,6 +174,13 @@ void MwScanStart(MW_ADAPTER *A)
      * per source). Without it the six there always were. */
     A->ScanSlotCount = (A->Hdmi.ExtendSetting || A->Hdmi.Dp.Setting) && A->Hdmi.Level >= 3 ? MW_SCAN_SLOTS_MAX
                                                                                              : MW_SCAN_SLOTS;
+    /* The RK3576's VOP2 only (malisoc.h). Elsewhere ScanReady stays FALSE:
+     * every flip is copied into the firmware's framebuffer (command.c),
+     * no smaller source modes, and nothing in this file runs. */
+    if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY)) {
+        MwLog(A, L"ScanOutSoc", 0);
+        return;
+    }
     if (A->FbVa == NULL || A->FbSize == 0 || fb < 0x40000000ull || fb + A->FbSize > 0x100000000ull)
         return;
     if (res != 0 && (res < 0x40000000ull || res + A->Hdmi.ResBytes > 0x100000000ull))

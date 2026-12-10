@@ -86,11 +86,17 @@ OpenCL.dll         = 1 ; [opencl]
 ; later (Windows 11) MW_Inst, earlier (Windows 10) MW_Inst_Win10.
 %ProviderName% = Standard,NTARM64.10.0...16299,NTARM64.10.0...22000
 
+; ACPI\RKCP6402 is GPU0 of the RK3566 (edk2-rockchip, TaishanPi 1M): the
+; same driver, which reads the SoC from the hardware ID (common/malisoc.c)
+; and on the RK3566 renders on the Mali and copies flips into the firmware
+; framebuffer; nothing of the RK3576 display path runs (docs/RK3566.md).
 [Standard.NTARM64.10.0...22000]
 %MW.DeviceDesc% = MW_Inst,ACPI\RKCP7402
+%MW.DeviceDesc66% = MW_Inst,ACPI\RKCP6402
 
 [Standard.NTARM64.10.0...16299]
 %MW.DeviceDesc% = MW_Inst_Win10,ACPI\RKCP7402
+%MW.DeviceDesc66% = MW_Inst_Win10,ACPI\RKCP6402
 
 [MW_Inst]
 FeatureScore = F9
@@ -236,6 +242,7 @@ LoadOrderGroup = Video
 ProviderName  = "wddm-mali-g52"
 DiskName      = "RK3576 Mali-G52 WDDM driver"
 MW.DeviceDesc = "Rockchip RK3576 Mali-G52 (WDDM)"
+MW.DeviceDesc66 = "Rockchip RK3566 Mali-G52 2EE (WDDM)"
 MW.SvcDesc    = "RK3576 Mali-G52 WDDM driver"
 REG_DWORD     = 0x00010001
 REG_SZ        = 0x00000000
