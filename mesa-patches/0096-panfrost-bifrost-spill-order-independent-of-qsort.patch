@@ -1,0 +1,21 @@
+diff --git a/src/panfrost/compiler/bifrost/bi_spill_ssa.c b/src/panfrost/compiler/bifrost/bi_spill_ssa.c
+index 21a08d7..d3d23b4 100644
+--- a/src/panfrost/compiler/bifrost/bi_spill_ssa.c
++++ b/src/panfrost/compiler/bifrost/bi_spill_ssa.c
+@@ -511,8 +511,15 @@ cmp_dist(const void *left_, const void *right_, void *ctx_)
+ 
+    if (remat_left != remat_right)
+       return remat_left ? 1 : -1;
+-   else
++   else if (ldist != rdist)
+       return (ldist > rdist) - (ldist < rdist);
++
++   /* Equal distances: order by node, so the order does not depend on the C
++    * library's qsort, which leaves the order of equal elements unspecified.
++    * glibc's and the UCRT's differ, and the same shader came out spilled
++    * differently by a Linux and a Windows build.
++    */
++   return (left->node > right->node) - (left->node < right->node);
+ }
+ 
+ /*
