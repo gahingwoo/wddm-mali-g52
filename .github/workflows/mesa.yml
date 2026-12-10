@@ -1777,3 +1777,101 @@ jobs:
           name: valhall-abi-clang-cl
           path: abi/
 
+  panfrost-emulated-gpu:
+    # The UMD the panfrost job built, drawing the D3D11 triangle on the
+    # shim's emulated kernel drivers: the RK3576's G52 (Panfrost uAPI, job
+    # manager, as in that job) and the RK3588's G610 (Panthor uAPI, CSF,
+    # arch 10; win32-compat/malikm_panthor.c). Submissions complete at once
+    # and nothing runs them, so the pixels are arbitrary (exit code 2);
+    # PAN_MESA_DEBUG=trace has pandecode dump what Panfrost submitted.
+    name: Panfrost triangle on an emulated ${{ matrix.gpu }} (ARM64)
+    needs: panfrost
+    runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        gpu: [g52, g610]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mesa-d3d10umd-panfrost-arm64
+          path: out
+      - name: Triangle, then pandecode
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $gpu = '${{ matrix.gpu }}'
+          $env:GALLIUM_DRIVER = 'panfrost'
+          $env:MALIKM_FAKE = '1'
+          if ($gpu -eq 'g610') { $env:MALIKM_FAKE_GPU = 'g610' }
+          $dll = (Resolve-Path out\libgallium_d3d10.dll).Path
+          $exe = (Resolve-Path out\triangle.exe).Path
+          $cdb = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers' -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -match 'arm64' } | Select-Object -First 1).FullName
+          function Run-Triangle($tag, $dir = '.') {
+            Push-Location $dir
+            $p = Start-Process -FilePath $exe -ArgumentList "`"$dll`"" -NoNewWindow -PassThru `
+                   -RedirectStandardOutput "$tag.out" -RedirectStandardError "$tag.err"
+            $hung = -not $p.WaitForExit(120000)
+            if ($hung) {
+              if ($cdb) { & $cdb -p $p.Id -y (Split-Path $dll) -c '.lines -e; ~*kn 40; q' 2>&1 | Out-File "$tag-hang.txt" }
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            }
+            $code = if ($hung) { 'hang' } else { $p.ExitCode }
+            if ($code -is [int] -and $code -lt 0 -and $cdb) {
+              & $cdb -g -G -y (Split-Path $dll) -c '.lines -e; kn 40; r; q' $exe $dll 2>&1 | Out-File "$tag-crash.txt"
+            }
+            Pop-Location
+            Write-Host "${tag}: exit code $code"
+            Get-ChildItem $dir -Filter "$tag*" | ForEach-Object {
+              if ($_.Name -match '\.(out|err)$') { Get-Content $_.FullName | Select-Object -Last 40 }
+              if ($_.Name -match '-(crash|hang)\.txt$') { Get-Content $_.FullName | Select-String -NotMatch 'NatVis|ModLoad' | Select-Object -Last 80 }
+            }
+            return $code
+          }
+
+          $r = Run-Triangle 'tri'
+          $all = (Get-Content tri.out, tri.err -ErrorAction SilentlyContinue) -join "`n"
+          $r2 = 0
+          if ($gpu -eq 'g610') {
+            # VAs from Mesa's own heap, as on Linux, instead of the kernel's
+            # (mesa-patches/0089).
+            $env:MALIKM_FAKE_KMD_VA = '0'
+            $r2 = Run-Triangle 'tri-mesa-va'
+            Remove-Item Env:MALIKM_FAKE_KMD_VA
+          }
+
+          New-Item -ItemType Directory -Force trace | Out-Null
+          $env:PAN_MESA_DEBUG = 'trace'
+          $rt = Run-Triangle 'tri-trace' 'trace'
+          Remove-Item Env:PAN_MESA_DEBUG
+          $dumps = @(Get-ChildItem trace -Filter 'pandecode.dump*' | Sort-Object Name)
+          $dumps | Format-Table Name, Length | Out-String | Write-Host
+          if ($dumps.Count) {
+            Write-Host "---- $($dumps[0].Name), first 120 lines ----"
+            Get-Content $dumps[0].FullName -TotalCount 120
+            $txt = Get-Content ($dumps | ForEach-Object FullName) -Raw
+            foreach ($k in 'RUN_IDVS', 'RUN_FRAGMENT', 'FINISH_TILING', 'FLUSH_CACHE', 'SYNC_ADD', 'Fragment Job', 'Tiler Job', 'Vertex Job') {
+              Write-Host ("{0,-14} {1}" -f $k, ([regex]::Matches($txt, [regex]::Escape($k))).Count)
+            }
+          }
+
+          if ($all -match 'using softpipe') { throw 'fell back to softpipe' }
+          if ($all -notmatch 'malikm-fake: submit') { throw 'nothing was submitted' }
+          if ($gpu -eq 'g610' -and $all -notmatch 'malikm-fake: submit \d+ \(g610\)') { throw 'not submitted to the emulated G610' }
+          if ($r -ne 0 -and $r -ne 2) { throw "triangle.exe: $r" }
+          if ($r2 -ne 0 -and $r2 -ne 2) { throw "triangle.exe with Mesa's VAs: $r2" }
+          if ($gpu -eq 'g610') {
+            if ($rt -ne 0 -and $rt -ne 2) { throw "triangle.exe under pandecode: $rt" }
+            if (-not $dumps.Count) { throw 'pandecode wrote no dump' }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulated-${{ matrix.gpu }}
+          path: |
+            *.out
+            *.err
+            *-crash.txt
+            *-hang.txt
+            trace/
