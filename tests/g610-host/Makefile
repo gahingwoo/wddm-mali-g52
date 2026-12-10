@@ -5,8 +5,8 @@ CFLAGS += -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -I../../drivers
 DRV = ../../drivers/g610probe
 FW ?= mali_csffw.bin
 
-g610-host: test.c sim.c sim.h $(DRV)/g610_core.c $(DRV)/g610_core.h
-	$(CC) $(CFLAGS) -o $@ test.c sim.c $(DRV)/g610_core.c
+g610-host: test.c sim.c sim.h $(DRV)/g610_core.c $(DRV)/g610_m2.c $(DRV)/g610_core.h
+	$(CC) $(CFLAGS) -o $@ test.c sim.c $(DRV)/g610_core.c $(DRV)/g610_m2.c
 
 run: g610-host
 	./g610-host $(FW)

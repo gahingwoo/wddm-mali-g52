@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * g610probe: milestone M1 for the Mali-G610 on the TaishanPi 4M (RK3588).
- * A KMDF driver for ACPI\RKCP7410 that identifies the GPU, builds the MCU's
- * page tables, loads mali_csffw.bin, boots the MCU and sends GLB_PING. The
- * steps are in g610_core.c; this file is the Windows side: resources,
- * interrupts, memory, the firmware file and the log.
+ * g610probe: milestones M1 and M2 for the Mali-G610 on the TaishanPi 4M
+ * (RK3588). A KMDF driver for ACPI\RKCP7410 that identifies the GPU, builds
+ * the MCU's page tables, loads mali_csffw.bin, boots the MCU and sends
+ * GLB_PING (M1, g610_core.c), then starts one command stream group and runs
+ * streams the driver writes itself (M2, g610_m2.c). This file is the Windows
+ * side: resources, interrupts, memory, the firmware file and the log.
  *
  * Firmware contract (edk2 TaishanPi 4M DSDT): _CRS is one Memory32Fixed at
  * 0xFB000000, 2 MiB, then three interrupts in the order job, mmu, gpu; the
@@ -27,9 +28,9 @@
 #include "g610_core.h"
 
 #define G610_TAG        'P016'
-#define MMIO_MIN        0x90000         /* up to doorbell 0 */
+#define MMIO_MIN        0xa0000         /* up to doorbell 1, M2's stream doorbell */
 #define FW_MAX          (4u * 1024 * 1024)
-#define LOG_CHARS       16384
+#define LOG_CHARS       32768
 
 /* RK3588 PMU: PD_GPU state (Linux pm-domains.c, rk3588_pmu and RK3588_PD_GPU). */
 #define PMU_PA                  0xfd8d8000ULL
@@ -45,7 +46,7 @@ typedef struct _DEVICE_CONTEXT {
     WDFINTERRUPT Irq[3];                /* job, mmu, gpu */
     volatile LONG JobBits, GpuBits, MmuBits;
     volatile LONG JobCount, GpuCount, MmuCount;
-    volatile LONG As0FaultStatus;
+    volatile LONG As0FaultStatus, As1FaultStatus;
     KEVENT JobEvent, GpuEvent;
     HANDLE Key;
     WCHAR *Log;
@@ -53,9 +54,12 @@ typedef struct _DEVICE_CONTEXT {
     PUCHAR Fw;
     SIZE_T FwSize;
     BOOLEAN Skip;
+    BOOLEAN SkipM2;
     BOOLEAN Ran;
+    BOOLEAN M2Ran;
     struct g610_plat Plat;
     struct g610_dev Dev;
+    struct g610_m2 M2;
 } DEVICE_CONTEXT, *PDEVICE_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEVICE_CONTEXT, GetContext)
 
@@ -324,7 +328,10 @@ BOOLEAN G610MmuIsr(WDFINTERRUPT Interrupt, ULONG MessageID)
     st = PlatRd(c, MMU_INT_STAT);
     if (!st)
         return FALSE;
-    c->As0FaultStatus = (LONG)PlatRd(c, AS_BASE(0) + AS_FAULTSTATUS);
+    if (st & MMU_IRQ_AS(0))
+        c->As0FaultStatus = (LONG)PlatRd(c, AS_BASE(0) + AS_FAULTSTATUS);
+    if (st & MMU_IRQ_AS(G610_M2_AS))
+        c->As1FaultStatus = (LONG)PlatRd(c, AS_BASE(G610_M2_AS) + AS_FAULTSTATUS);
     PlatWr(c, MMU_INT_CLEAR, st);
     InterlockedOr(&c->MmuBits, (LONG)st);
     InterlockedIncrement(&c->MmuCount);
@@ -445,21 +452,32 @@ static NTSTATUS LoadFirmware(PDEVICE_CONTEXT c)
 /* PnP and power                                                     */
 /* ---------------------------------------------------------------- */
 
+/* M2's group and AS1 first, then the MCU, then M2's memory if the GPU is quiet. */
 static void Teardown(PDEVICE_CONTEXT c)
 {
     if (c->Ran) {
+        if (c->M2Ran)
+            g610_m2_stop(&c->M2);
         g610_probe_stop(&c->Dev);
+        if (c->M2Ran)
+            g610_m2_free(&c->M2);
+        c->M2Ran = FALSE;
         c->Ran = FALSE;
     }
 }
 
-static void ClearInProgress(PDEVICE_CONTEXT c)
+static void ClearFlag(PDEVICE_CONTEXT c, PCWSTR Name)
 {
     ULONG zero = 0;
 
-    RegSet(c, L"InProgress", REG_DWORD, &zero, sizeof(zero));
+    RegSet(c, Name, REG_DWORD, &zero, sizeof(zero));
     if (c->Key)
         (void)ZwFlushKey(c->Key);
+}
+
+static void ClearInProgress(PDEVICE_CONTEXT c)
+{
+    ClearFlag(c, L"InProgress");
 }
 
 /* PD_GPU on and its bus not idle, or a GPU access is an SError. */
@@ -568,6 +586,19 @@ NTSTATUS G610EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, WDF
         PlatMsg(c, "prepare: IgnorePmu is set; going on");
     }
 
+    /*
+     * M2 has its own switches. A crash during M2 leaves both InProgress and
+     * M2InProgress set: Force=1 then runs M1 alone, ForceM2=1 as well runs M2.
+     */
+    if (RegGetDword(c, L"DisableM2", &val) && val) {
+        PlatMsg(c, "prepare: DisableM2 is set; M1 only");
+        c->SkipM2 = TRUE;
+    } else if (RegGetDword(c, L"M2InProgress", &val) && val && !(RegGetDword(c, L"ForceM2", &val) && val)) {
+        Log32(c, "M2SkippedAfterUnfinishedRun", 1);
+        PlatMsg(c, "prepare: the last M2 run did not finish; M1 only. Set ForceM2=1 or delete M2InProgress to run M2");
+        c->SkipM2 = TRUE;
+    }
+
     st = LoadFirmware(c);
     if (!NT_SUCCESS(st)) {
         Log32(c, "FwSource", 0);
@@ -597,7 +628,8 @@ NTSTATUS G610EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, WDF
 NTSTATUS G610EvtD0EntryPostInterruptsEnabled(WDFDEVICE Device, WDF_POWER_DEVICE_STATE PreviousState)
 {
     PDEVICE_CONTEXT c = GetContext(Device);
-    int r;
+    int r, r2 = G610_RESULT_NONE;
+    BOOLEAN m2ran;
 
     UNREFERENCED_PARAMETER(PreviousState);
     if (c->Skip || !c->Gpu || !c->Fw)
@@ -619,17 +651,38 @@ NTSTATUS G610EvtD0EntryPostInterruptsEnabled(WDFDEVICE Device, WDF_POWER_DEVICE_
 
     c->Ran = TRUE;
     r = g610_probe_run(&c->Dev, &c->Plat, c->Fw, c->FwSize);
-    /* The probe is done either way: stop the MCU now rather than leave it unattended. */
+    if ((r == G610_RESULT_OK || r == G610_RESULT_NO_IRQ) && !c->SkipM2) {
+        ULONG one = 1;
+
+        RegSet(c, L"M2InProgress", REG_DWORD, &one, sizeof(one));
+        if (c->Key)
+            (void)ZwFlushKey(c->Key);
+        c->M2Ran = TRUE;
+        r2 = g610_m2_run(&c->M2, &c->Dev);
+    } else {
+        Log32(c, "M2Result", 4);        /* not run */
+    }
+    /* Done either way: stop the group and the MCU now rather than leave them unattended. */
+    m2ran = c->M2Ran;
     Teardown(c);
     Log32(c, "JobIrqCount", (ULONG)c->JobCount);
     Log32(c, "GpuIrqCount", (ULONG)c->GpuCount);
     Log32(c, "MmuIrqCount", (ULONG)c->MmuCount);
     Log32(c, "MmuIrqBits", (ULONG)c->MmuBits);
     Log32(c, "As0FaultStatusIsr", (ULONG)c->As0FaultStatus);
+    Log32(c, "As1FaultStatusIsr", (ULONG)c->As1FaultStatus);
     PlatMsg(c, r == G610_RESULT_OK ? "result: OK" :
                r == G610_RESULT_NO_IRQ ? "result: MCU answered, job interrupt missing" : "result: FAILED");
+    if (m2ran) {
+        PlatMsg(c, r2 == G610_RESULT_OK ? "m2 result: OK" :
+                   r2 == G610_RESULT_NO_IRQ ? "m2 result: streams ran, a CSG interrupt was missing" :
+                   "m2 result: FAILED");
+        ClearFlag(c, L"M2InProgress");
+    }
     ClearInProgress(c);
-    return r == G610_RESULT_OK ? STATUS_SUCCESS : STATUS_DEVICE_HARDWARE_ERROR;
+    if (r != G610_RESULT_OK || (m2ran && r2 != G610_RESULT_OK))
+        return STATUS_DEVICE_HARDWARE_ERROR;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS G610EvtD0ExitPreInterruptsDisabled(WDFDEVICE Device, WDF_POWER_DEVICE_STATE TargetState)

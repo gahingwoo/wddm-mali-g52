@@ -321,7 +321,7 @@ static u32 level_shift(int lvl)
     return 12 + 9 * (u32)(3 - lvl);
 }
 
-static int vm_alloc(const struct g610_plat *p, struct g610_vm *vm, usize size, struct g610_alloc *out)
+int g610_vm_alloc(const struct g610_plat *p, struct g610_vm *vm, usize size, struct g610_alloc *out)
 {
     u64 limit = (vm->pa_bits >= 64) ? ~0ull : ((1ull << vm->pa_bits) - 1);
 
@@ -363,7 +363,7 @@ int g610_vm_init(const struct g610_plat *p, struct g610_vm *vm, u32 va_bits, u32
     levels = (va_bits - 12 + 8) / 9;
     vm->start_level = 4 - (int)levels;
     /* The pgd has at most 512 entries for 4K pages and va_bits <= 48: one page. */
-    return vm_alloc(p, vm, 4096, &vm->pgd);
+    return g610_vm_alloc(p, vm, 4096, &vm->pgd);
 }
 
 static int vm_map_page(const struct g610_plat *p, struct g610_vm *vm, u64 va, u64 pa, u64 attrs)
@@ -378,7 +378,7 @@ static int vm_map_page(const struct g610_plat *p, struct g610_vm *vm, u64 va, u6
         if (!e) {
             struct g610_alloc t;
 
-            if (vm_alloc(p, vm, 4096, &t))
+            if (g610_vm_alloc(p, vm, 4096, &t))
                 return -1;
             e = (t.pa & PTE_ADDR_MASK) | PTE_TYPE_TABLE;
             table[idx] = e;
@@ -448,7 +448,7 @@ static void wr64(struct g610_dev *d, u32 off, u64 v)
 }
 
 /* Poll (reg & mask) == want for up to timeout_us; 10 us steps. */
-static int poll(struct g610_dev *d, u32 off, u32 mask, u32 want, u32 timeout_us)
+int g610_poll(struct g610_dev *d, u32 off, u32 mask, u32 want, u32 timeout_us)
 {
     u64 end = d->p->now_us(d->p->ctx) + timeout_us;
 
@@ -490,7 +490,7 @@ static const char *sec_name(char *buf, u32 n, const char *suffix)
     return buf;
 }
 
-static void log_faults(struct g610_dev *d)
+void g610_log_faults(struct g610_dev *d)
 {
     LOG(d, "McuStatus", RD(d, MCU_STATUS));
     LOG(d, "GpuStatus", RD(d, GPU_STATUS));
@@ -519,7 +519,7 @@ static volatile u32 *mcu_to_cpu(struct g610_dev *d, u32 mcu_va, u32 size)
 
 static int as_wait_ready(struct g610_dev *d)
 {
-    return poll(d, AS_BASE(0) + AS_STATUS, AS_STATUS_ACTIVE, 0, 100000);
+    return g610_poll(d, AS_BASE(0) + AS_STATUS, AS_STATUS_ACTIVE, 0, 100000);
 }
 
 /*
@@ -622,8 +622,8 @@ static int do_reset_and_l2(struct g610_dev *d)
     step(d, G610_STEP_RESET, "reset: GPU_CMD soft reset, waiting for RESET_COMPLETED");
     WR(d, GPU_INT_CLEAR, GPU_IRQ_RESET_COMPLETED);
     WR(d, GPU_CMD, GPU_CMD_SOFT_RESET);
-    if (poll(d, GPU_INT_RAWSTAT, GPU_IRQ_RESET_COMPLETED, GPU_IRQ_RESET_COMPLETED, 100000)) {
-        log_faults(d);
+    if (g610_poll(d, GPU_INT_RAWSTAT, GPU_IRQ_RESET_COMPLETED, GPU_IRQ_RESET_COMPLETED, 100000)) {
+        g610_log_faults(d);
         fail(d, "soft reset: no RESET_COMPLETED in 100 ms");
         return -1;
     }
@@ -637,12 +637,12 @@ static int do_reset_and_l2(struct g610_dev *d)
 
     step(d, G610_STEP_L2, "l2: coherency none, powering up L2");
     WR(d, GPU_COHERENCY_PROTOCOL, GPU_COHERENCY_NONE);
-    if (poll(d, GPU_L2_PWRTRANS, 1, 0, 20000)) {
+    if (g610_poll(d, GPU_L2_PWRTRANS, 1, 0, 20000)) {
         fail(d, "L2 still in a power transition after 20 ms");
         return -1;
     }
     wr64(d, GPU_L2_PWRON, 1);
-    if (poll(d, GPU_L2_READY, 1, 1, 20000)) {
+    if (g610_poll(d, GPU_L2_READY, 1, 1, 20000)) {
         LOG(d, "L2Ready", rd64(d, GPU_L2_READY));
         LOG(d, "L2PwrTrans", rd64(d, GPU_L2_PWRTRANS));
         fail(d, "L2 not ready 20 ms after L2_PWRON");
@@ -692,7 +692,7 @@ static int do_load_fw(struct g610_dev *d, const u8 *fw, usize fw_size)
         LOG(d, sec_name(name, i, "Va"), s->va_start);
         LOG(d, sec_name(name, i, "Size"), size);
         LOG(d, sec_name(name, i, "Flags"), s->flags);
-        if (vm_alloc(p, &d->vm, size, &a)) {
+        if (g610_vm_alloc(p, &d->vm, size, &a)) {
             fail(d, "out of contiguous memory for a firmware section");
             return -1;
         }
@@ -737,7 +737,7 @@ static int do_flush(struct g610_dev *d, int *gpu_irq)
         MSG(d, "flush: completed, but the gpu interrupt never arrived");
         WR(d, GPU_INT_CLEAR, GPU_IRQ_CLEAN_CACHES_COMPLETED);
     } else {
-        log_faults(d);
+        g610_log_faults(d);
         fail(d, "cache flush: no CLEAN_CACHES_COMPLETED in 100 ms");
         return -1;
     }
@@ -793,7 +793,7 @@ static int do_mcu_boot(struct g610_dev *d, int *boot_irq)
         MSG(d, "mcu: booted (JOB_INT_RAWSTAT has GLB), but the job interrupt never arrived");
         WR(d, JOB_INT_CLEAR, JOB_INT_GLOBAL_IF);
     } else {
-        log_faults(d);
+        g610_log_faults(d);
         fail(d, "mcu: no global interface interrupt within 1 s of MCU_CONTROL auto");
         return -1;
     }
@@ -984,7 +984,7 @@ static int do_ping(struct g610_dev *d, int *ping_irq)
         LOG(d, "GlbReq", d->glb_in[GLB_IN_REQ]);
         LOG(d, "GlbAck", d->glb_out[GLB_OUT_ACK]);
         LOG(d, "GlbHaltStatus", d->glb_out[GLB_OUT_HALT_STATUS]);
-        log_faults(d);
+        g610_log_faults(d);
         fail(d, "ping: no GLB_PING ack within 500 ms");
         return -1;
     }
@@ -1026,19 +1026,23 @@ void g610_probe_stop(struct g610_dev *d)
 {
     int quiet = 1;
 
-    if (!d->p)
+    /* Once only: a second call must not free what the first one leaked on purpose. */
+    if (!d->p || d->stopped)
         return;
+    d->stopped = 1;
 
     if (d->mcu_started) {
         WR(d, MCU_CONTROL, MCU_CONTROL_DISABLE);
-        if (poll(d, MCU_STATUS, 0xffffffffu, MCU_STATUS_DISABLED, 100000)) {
+        if (g610_poll(d, MCU_STATUS, 0xffffffffu, MCU_STATUS_DISABLED, 100000)) {
             MSG(d, "stop: MCU did not reach DISABLED in 100 ms; soft reset");
             WR(d, GPU_INT_CLEAR, GPU_IRQ_RESET_COMPLETED);
             WR(d, GPU_CMD, GPU_CMD_SOFT_RESET);
-            if (poll(d, GPU_INT_RAWSTAT, GPU_IRQ_RESET_COMPLETED, GPU_IRQ_RESET_COMPLETED, 100000))
+            if (g610_poll(d, GPU_INT_RAWSTAT, GPU_IRQ_RESET_COMPLETED, GPU_IRQ_RESET_COMPLETED, 100000)) {
                 quiet = 0;
-            else
+            } else {
                 d->as_enabled = 0;      /* a reset leaves every AS unmapped */
+                d->stop_reset = 1;
+            }
         }
         LOG(d, "McuStopped", (u32)quiet);
         d->mcu_started = 0;
@@ -1057,12 +1061,13 @@ void g610_probe_stop(struct g610_dev *d)
 
     if (quiet && (RD(d, GPU_L2_READY) & 1)) {
         wr64(d, GPU_L2_PWROFF, d->l2_present);
-        (void)poll(d, GPU_L2_PWRTRANS, 1, 0, 20000);
+        (void)g610_poll(d, GPU_L2_PWRTRANS, 1, 0, 20000);
     }
 
     WR(d, GPU_INT_MASK, 0);
     WR(d, JOB_INT_MASK, 0);
     WR(d, MMU_INT_MASK, 0);
+    d->gpu_quiet = quiet;
 
     if (quiet) {
         g610_vm_free(d->p, &d->vm);
