@@ -1677,6 +1677,7 @@ typedef char wumd_flag_readback[(MALI_COUNT_FLAG_READBACK_1 == MW_UMD_FLAG_READB
 typedef char wumd_flag_merge[(MALI_COUNT_FLAG_MERGE_SUBMIT == MW_UMD_FLAG_MERGE_SUBMIT) ? 1 : -1];
 typedef char wumd_flag_copy_batch[(MALI_COUNT_FLAG_COPY_BATCH == MW_UMD_FLAG_COPY_BATCH) ? 1 : -1];
 typedef char wumd_flag_valid[(MALI_COUNT_FLAG_VALID == MW_UMD_FLAG_VALID) ? 1 : -1];
+typedef char wumd_flag_overlap[(MALI_COUNT_FLAG_JOB_OVERLAP == MW_UMD_FLAG_JOB_OVERLAP) ? 1 : -1];
 
 /* The UMD's counters (util/mali_count.h) to maliwddm, at most once a
  * second, and the switches it answers with. Under wddm_lock, from a
@@ -1790,6 +1791,7 @@ static struct {
    uint32_t n, cap;
    uint32_t *bos;
    uint32_t merged, alone;      /* for the log: merged pairs, kept chains sent alone */
+   unsigned overlap;            /* it carried MALIKM_JD_REQ_OVERLAP */
 } wmerge;
 
 static int
@@ -1806,6 +1808,7 @@ struct wchain {
    unsigned slot;               /* 0 fragment, 1 vertex/tiler/compute */
    const uint32_t *bos;
    uint32_t n;
+   unsigned overlap;            /* Panfrost marked it (MALIKM_JD_REQ_OVERLAP): JobOverlap */
 };
 
 static struct wbo *wddm_bo(uint32_t h);
@@ -1909,7 +1912,11 @@ wsubmit(const struct wchain *c, unsigned chains)
               named, n - named);
    MW_COMMAND *cmd = wcmd;
    for (unsigned k = 0; k < chains; k++) {
-      cmd[k].Type = MW_CMD_JOB;
+      /* The KMD looks at the mark on a render's first command only: the
+       * chain that may start beside the fragment chain of the render
+       * before. A later one (the second of a merged pair is a fragment
+       * chain) never carries it. */
+      cmd[k].Type = MW_CMD_JOB | (k == 0 && c[k].slot == 1 && c[k].overlap ? MW_CMD_FLAG_OVERLAP : 0);
       cmd[k].Slot = c[k].slot;
       cmd[k].Jc = c[k].jc;
    }
@@ -1955,6 +1962,7 @@ wmerge_flush(void)
    c.slot = 1;
    c.bos = wmerge.bos;
    c.n = wmerge.n;
+   c.overlap = wmerge.overlap;
    r = wsubmit(&c, 1);
    wmerge.alone++;
    if (r < 0)
@@ -3317,6 +3325,7 @@ wddm_drm(uint32_t nr, uint8_t *b, uint32_t size)
       c[1].slot = (a->requirements & PANFROST_JD_REQ_FS) ? 0 : 1;
       c[1].bos = bos;
       c[1].n = a->bo_handle_count;
+      c[1].overlap = c[1].slot == 1 && (a->requirements & MALIKM_JD_REQ_OVERLAP) != 0;
       if (wmerge.pending) {
          if (c[1].slot == 0 && wmerge.dev == wactive) {
             /* The fragment chain of the kept vertex/tiler chain's batch. */
@@ -3325,6 +3334,7 @@ wddm_drm(uint32_t nr, uint8_t *b, uint32_t size)
             c[0].slot = 1;
             c[0].bos = wmerge.bos;
             c[0].n = wmerge.n;
+            c[0].overlap = wmerge.overlap;
             wmerge.pending = 0;
             r = wsubmit(c, 2);
             if (r != -MK_E2BIG) {
@@ -3361,6 +3371,7 @@ wddm_drm(uint32_t nr, uint8_t *b, uint32_t size)
          wmerge.n = a->bo_handle_count;
          wmerge.jc = a->jc;
          wmerge.dev = wactive;
+         wmerge.overlap = c[1].overlap;
          wmerge.pending = 1;
          return 0;
       }
@@ -3634,6 +3645,17 @@ fake_drm(uint32_t nr, uint8_t *b, uint32_t size)
          fprintf(stderr, "malikm-fake: submit %llu jc=0x%llx reqs=%u bos=%u in=%u out=%u\n",
                  (unsigned long long)fsubmits, (unsigned long long)a->jc, a->requirements,
                  a->bo_handle_count, a->in_sync_count, a->out_sync);
+      /* JobOverlap (mesa-patches/0095): a mark is only ever on a
+       * vertex/tiler chain. CI counts both lines. */
+      if (a->requirements & MALIKM_JD_REQ_OVERLAP) {
+         static unsigned marked;
+         if (a->requirements & PANFROST_JD_REQ_FS)
+            fprintf(stderr, "malikm-fake: overlap mark on a fragment chain (submit %llu)\n",
+                    (unsigned long long)fsubmits);
+         else if (++marked <= 8 || (marked & 255) == 0)
+            fprintf(stderr, "malikm-fake: overlap-marked vertex/tiler chain %u (submit %llu)\n", marked,
+                    (unsigned long long)fsubmits);
+      }
       return 0;
    }
    case MALIKM_NR_GEM_CLOSE: {
