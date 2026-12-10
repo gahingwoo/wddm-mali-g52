@@ -71,7 +71,8 @@ static void Values(MW_ADAPTER *A, MW_PCW_GPU_VALUES *V)
 {
     long mc = 0;
     int valid = MwGpuTempMilliC(A, &mc);
-    ULONG64 ticks = A->SlotTicks[0] + A->SlotTicks[1];
+    /* Time any chain ran: with JobOverlap the slots' times overlap. */
+    ULONG64 ticks = A->BusyTicks;
 
     RtlZeroMemory(V, sizeof(*V));
     V->TemperatureC = (ULONG)MwPcwTempC(valid, mc);

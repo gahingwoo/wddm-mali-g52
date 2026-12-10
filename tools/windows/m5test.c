@@ -379,6 +379,18 @@ static int perf(D3DKMT_HANDLE adapter, unsigned seconds)
            jobs, jobs / secs, flips ? (double)jobs / flips : 0.0,
            each_us(jobTicks, b.PerfHz, jobs), b.JobMaxUs,
            100.0 * (double)jobTicks / (double)b.PerfHz / secs);
+    if (b.JobOverlap || b.JobFlushReduce || b.BusyTicks) {
+        /* JobOverlap: the slots' times overlap, so busy is the union. */
+        printf("  two slots: JobOverlap %u, JobFlushReduce %u; GPU busy (any chain) %.1f%%, both slots %.1f%%;"
+               " vertex/tiler chains started beside a fragment chain %u; not started because: not marked %u,"
+               " another context %u, not a vertex/tiler chain %u, a preemption or clock change waited %u\n",
+               b.JobOverlap, b.JobFlushReduce,
+               b.PerfHz ? 100.0 * (double)(b.BusyTicks - a.BusyTicks) / (double)b.PerfHz / secs : 0.0,
+               b.PerfHz ? 100.0 * (double)(b.OverlapTicks - a.OverlapTicks) / (double)b.PerfHz / secs : 0.0,
+               b.OverlapStarts - a.OverlapStarts, b.OverlapWhy[0] - a.OverlapWhy[0],
+               b.OverlapWhy[1] - a.OverlapWhy[1], b.OverlapWhy[2] - a.OverlapWhy[2],
+               b.OverlapWhy[3] - a.OverlapWhy[3]);
+    }
     {
         unsigned scanned = b.FlipsScanned - a.FlipsScanned, gaps = b.FlipIntervals - a.FlipIntervals;
         unsigned shows = b.FlipShows - a.FlipShows;
@@ -545,7 +557,7 @@ static int prof(D3DKMT_HANDLE adapter, unsigned seconds)
         unsigned long long busy = 0;
         for (int i = 0; i < 2; i++)
             busy += b.SlotTicks[i] - a.SlotTicks[i];
-        printf("  GPU busy %.1f%% of the interval (one chain at a time):\n", 100.0 * us_of(busy, hz) / 1e6 / secs);
+        printf("  GPU busy %.1f%% of the interval (the slots summed; with JobOverlap see m5test perf):\n", 100.0 * us_of(busy, hz) / 1e6 / secs);
         for (int i = 0; i < 2; i++) {
             unsigned long long n = b.SlotJobs[i] - a.SlotJobs[i], t = b.SlotTicks[i] - a.SlotTicks[i];
             printf("    %-21s %8llu chains (%.1f/s), %.0f us each, busy %.1f%%, longest since start %.0f us\n",

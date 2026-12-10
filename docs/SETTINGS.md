@@ -105,6 +105,8 @@ Read at adapter start. Details in [PERF.md](PERF.md) and
 | `PollMs` | 1 | Job status poll period while work is in flight, 1 to 50. |
 | `VsyncTimer` | 1 | The emulated vsync keeps the mode's own refresh period on a high-resolution timer. 0: a 16 ms timer, as before 2026-11-28. |
 | `PreemptAnswer` | 1 | 0: ignore node-0 preemption requests at `TimeSlice` 0. For A/B tests only; it causes TDRs. |
+| `JobOverlap` | 0 | 1: a vertex/tiler chain the UMD marked may run on job slot 1 while the fragment chain of the submission before it (same context) runs on slot 0. The UMD then gives every other batch a second tiler heap (32 MB more per Direct3D device or OpenGL process). Ignored with `TimeSlice` set. Not run on a board. [PERF.md](PERF.md#two-job-slots-at-once). |
+| `JobFlushReduce` | 0 | 1: a chain skips its start cache flush when the GPU has flushed since its submission, as Linux does on Bifrost. Not run on a board. |
 
 ## Parameters (service key)
 
@@ -153,6 +155,7 @@ variables are not read.
 |---|---|
 | `D3D10UMD_UMDDDI`, `D3D10UMD_UMDMSAA`, `D3D10UMD_UMDVIDEO`, `D3D10UMD_UMDFL11` | Stand-ins for the settings above when no kernel driver answers (CI). |
 | `D3D10UMD_COPYBATCH` | Per-process override of `UmdCopyBatch`. |
+| `D3D10UMD_JOBOVERLAP` | `0` or `1`: per-process override of the UMD's half of `JobOverlap` (marking and the second heap). The KMD still needs `JobOverlap` 1 to act on the marks. |
 | `D3D10UMD_VDEC_FAKE=1` | Build the decoder's register file and write a known pattern instead of decoding. |
 | `D3D10UMD_VDEC_REGLOG=<file>` | Log every register file built. |
 | `D3D10UMD_VDEC_ZEROCOPY=0` | Force the video copy path. |

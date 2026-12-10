@@ -292,6 +292,7 @@ static void TdrLogNew(MW_ADAPTER *A)
         L"S5Fence", L"S5Info", L"S5AgeMs", L"S5DoneMs",
         L"S6Fence", L"S6Info", L"S6AgeMs", L"S6DoneMs",
         L"S7Fence", L"S7Info", L"S7AgeMs", L"S7DoneMs",
+        L"AheadOn", L"AheadMs", L"AheadFence",
     };
     LONG count = A->TdrCount;
 
@@ -1515,6 +1516,10 @@ static ULONG UmdFlags(MW_ADAPTER *A)
      * no stale or ghost rectangles were seen. */
     if (MwSetting(A, L"UmdCopyBatch", 1) != 0)
         f |= MW_UMD_FLAG_COPY_BATCH;
+    /* JobOverlap as the queue took it at start (command.c): the UMD marks
+     * chains only when the KMD will look at the marks. */
+    if (A->Overlap)
+        f |= MW_UMD_FLAG_JOB_OVERLAP;
     return f;
 }
 
@@ -1640,7 +1645,7 @@ static void Stats(MW_ADAPTER *A, MW_ESCAPE_STATS_DATA *D, UINT Size)
         D->WaitOtherCount = A->WaitOtherCount;
         D->WaitOtherMaxUs = TicksToUs(A, A->WaitOtherMaxTicks);
     }
-    if (Size >= sizeof(MW_ESCAPE_STATS_DATA)) {
+    if (Size >= RTL_SIZEOF_THROUGH_FIELD(MW_ESCAPE_STATS_DATA, UmdProc)) {
         D->ScanState = ScanState(A);
         D->FlipsScanned = A->FlipsScanned;
         D->FlipsRotCopied = A->RotFlipCopies;
@@ -1668,6 +1673,15 @@ static void Stats(MW_ADAPTER *A, MW_ESCAPE_STATS_DATA *D, UINT Size)
         RtlCopyMemory(D->UmdProc, A->UmdProc, sizeof(D->UmdProc));
         ExReleaseFastMutex(&A->UmdLock);
         D->UmdFlags = UmdFlags(A);
+    }
+    if (Size >= sizeof(MW_ESCAPE_STATS_DATA)) {
+        D->JobOverlap = A->Overlap;
+        D->JobFlushReduce = A->FlushReduce;
+        D->OverlapStarts = A->OverlapStarts;
+        for (ULONG i = 0; i < 4; i++)
+            D->OverlapWhy[i] = A->OverlapWhy[i];
+        D->BusyTicks = A->BusyTicks;
+        D->OverlapTicks = A->OverlapTicks;
     }
 }
 

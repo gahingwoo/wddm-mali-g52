@@ -355,19 +355,32 @@ void MkMmuUnmapPages(MK_GPU *Gpu, ULONG64 Va, ULONG Pages)
 
 /* ---- jobs ---- */
 
-void MkJobStart(MK_GPU *Gpu, ULONG Slot, ULONG64 Jc, BOOLEAN ChainFlag)
+void MkJobStartEx(MK_GPU *Gpu, ULONG Slot, ULONG64 Jc, BOOLEAN ChainFlag, BOOLEAN FlushReduce, ULONG FlushId)
 {
     ULONG cfg = 0 /* AS0 */ | JS_CONFIG_THREAD_PRI(8) |
                 JS_CONFIG_START_FLUSH_CLEAN_INVALIDATE | JS_CONFIG_END_FLUSH_CLEAN_INVALIDATE |
-                (ChainFlag ? JS_CONFIG_JOB_CHAIN_FLAG : 0);
+                (ChainFlag ? JS_CONFIG_JOB_CHAIN_FLAG : 0) |
+                (FlushReduce ? JS_CONFIG_ENABLE_FLUSH_REDUCTION : 0);
 
     MK_WR(Gpu, JS_SLOT(Slot) + JS_HEAD_NEXT_LO, (ULONG)Jc);
     MK_WR(Gpu, JS_SLOT(Slot) + JS_HEAD_NEXT_HI, (ULONG)(Jc >> 32));
     MK_WR(Gpu, JS_SLOT(Slot) + JS_AFFINITY_NEXT_LO, (ULONG)Gpu->F.ShaderPresent);
     MK_WR(Gpu, JS_SLOT(Slot) + JS_AFFINITY_NEXT_HI, (ULONG)(Gpu->F.ShaderPresent >> 32));
     MK_WR(Gpu, JS_SLOT(Slot) + JS_CONFIG_NEXT, cfg);
+    if (FlushReduce)
+        MK_WR(Gpu, JS_SLOT(Slot) + JS_FLUSH_ID_NEXT, FlushId);
     MkStoreBarrier();
     MK_WR(Gpu, JS_SLOT(Slot) + JS_COMMAND_NEXT, JS_COMMAND_START);
+}
+
+void MkJobStart(MK_GPU *Gpu, ULONG Slot, ULONG64 Jc, BOOLEAN ChainFlag)
+{
+    MkJobStartEx(Gpu, Slot, Jc, ChainFlag, FALSE, 0);
+}
+
+ULONG MkLatestFlushId(MK_GPU *Gpu)
+{
+    return MK_RD(Gpu, GPU_LATEST_FLUSH_ID);
 }
 
 /* What the ISR saw plus what the raw register says now, so a misrouted

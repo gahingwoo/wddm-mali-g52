@@ -39,6 +39,8 @@ history of `docs/`.
 - 2026-11-24, `UmdCopyBatch`: DWM's GPU copy time per 15 s drag fell from
   about 1075 ms to 60 to 123 ms, submits halved, copytest passed. Made the
   default.
+- 2026-12-11, `JobOverlap` and `JobFlushReduce` (PERF.md, "Two job slots
+  at once"): written and host-tested, off by default, not run on a board.
 
 ## GPU clock
 

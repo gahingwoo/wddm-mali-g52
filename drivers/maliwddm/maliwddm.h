@@ -373,6 +373,7 @@ typedef struct _MW_SUBMISSION {
     ULONG64 SubmitTick;
     BOOLEAN Started, BehindOther;
     ULONG Info;                 /* MW_SUB_*, for the TDR snapshot */
+    ULONG FlushId;              /* GPU_LATEST_FLUSH_ID at submission (JobFlushReduce) */
 } MW_SUBMISSION;
 
 /* One TDR as the job layer saw it (command.c, TdrSnap). Times in ms
@@ -405,6 +406,9 @@ typedef struct {
      * was (MW_SUB_*), ms since it was submitted and since it was notified
      * complete (0xFFFFFFFF: not notified). */
     ULONG Sub[8][4];
+    /* JobOverlap: a vertex/tiler chain started ahead of its turn, how long
+     * it had run, and its submission's fence. */
+    ULONG AheadOn, AheadMs, AheadFence;
 } MW_TDR_SNAP;
 
 #define MW_SUB_LOG 8
@@ -731,6 +735,23 @@ struct _MW_ADAPTER {
     ULONG64 PreemptTicks, PreemptMaxTicks;
     ULONG64 WaitTicks, WaitMaxTicks, WaitOtherMaxTicks;
     ULONG WaitCount, WaitOtherCount;
+
+    /* JobOverlap (command.c, overlap_calc.h; off unless 1): the first
+     * chain of the submission after the head, on slot 1, while the
+     * head's last chain runs on slot 0. Running stays TRUE whenever
+     * AheadOn is. JobFlushReduce (off unless 1): chains skip the start
+     * cache flush when the caches were flushed since their submission.
+     * Both read at start, like TimeSlice. The rest at interrupt level. */
+    BOOLEAN Overlap, FlushReduce;
+    BOOLEAN AheadOn;            /* a chain of Queue[AheadIdx] is on slot 1 */
+    BOOLEAN AheadFlag;          /* its JOB_CHAIN_FLAG */
+    BOOLEAN AheadCounted;       /* a reason was counted for the running fragment chain */
+    BOOLEAN AheadOverlapDone;   /* the head's chain ended while it ran: counted */
+    ULONG AheadIdx;
+    ULONG64 AheadStart;         /* interrupt time it started */
+    ULONG64 AheadStartTick;
+    ULONG64 BusySince, BusyTicks, OverlapTicks;
+    ULONG OverlapStarts, OverlapWhy[4];
 
     /* m5test prof (MW_ESCAPE_PERF_DATA has the meanings). Prof, the
      * Render and map counts are interlocked; everything after them belongs

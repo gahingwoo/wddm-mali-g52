@@ -178,6 +178,8 @@ jobs:
         run: make -C tests/dual-host run
       - name: maliwddm's DisplayPort over USB-C, UsbcDp (dp_calc.h)
         run: make -C tests/dp-host run
+      - name: maliwddm's two job slots at once, JobOverlap (overlap_calc.h)
+        run: make -C tests/overlap-host run
       - name: the UMD's video backend and the VDPU383 register builders, fake decoder, against vdpu383test's registers (video/vdec.c)
         run: make -C tests/vdec-host run
 
