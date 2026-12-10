@@ -2,7 +2,10 @@
 ; malikm.inf - milestone M3: the Mali-G52 kernel driver Mesa's Panfrost
 ; talks to through \\.\MaliG52. Binds ACPI\RKCP7402 (GPU0 in the
 ; edk2-rk3576 CM5-IO DSDT), the same device m1probe binds: remove m1probe
-; first (pnputil /delete-driver <oemN.inf> /uninstall).
+; first (pnputil /delete-driver <oemN.inf> /uninstall). Also binds
+; ACPI\RKCP6402, GPU0 of the RK3566 (edk2-rockchip, TaishanPi 1M), which
+; ../common/malisoc.c knows; on it, as on the RK3576, maliwddm must not be
+; installed at the same time.
 ;
 ; SPDX-License-Identifier: GPL-2.0
 ;
@@ -30,6 +33,7 @@ malikm.sys = 1
 
 [Standard.NTARM64.10.0...16299]
 %MK.DeviceDesc% = MK_Inst,ACPI\RKCP7402
+%MK.DeviceDesc% = MK_Inst,ACPI\RKCP6402
 
 [MK_Inst.NT]
 CopyFiles = MK_CopyFiles

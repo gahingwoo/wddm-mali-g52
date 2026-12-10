@@ -21,21 +21,11 @@ static BOOLEAN Poll(MK_GPU *Gpu, ULONG Off, ULONG Mask, ULONG Want, ULONG Us)
 enum { STEP_PMU = 1, STEP_ID, STEP_RESET, STEP_POWER, STEP_MMU, STEP_READY };
 
 /* The firmware powers PD_GPU and sets its clock. A GPU access while the
- * domain is off or its bus is idle is an SError, so look before touching. */
-static BOOLEAN PmuSaysGpuIsOn(void)
+ * domain is off or its bus is idle is an SError, so look before touching:
+ * the SoC's PMU, as its row in malisoc.c describes it. */
+static BOOLEAN PmuSaysGpuIsOn(const MK_SOC *Soc)
 {
-    PHYSICAL_ADDRESS pa;
-    volatile ULONG *pmu;
-    ULONG status, ack;
-
-    pa.QuadPart = PMU_PA;
-    pmu = (volatile ULONG *)MmMapIoSpaceEx(pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
-    if (pmu == NULL)
-        return FALSE;
-    status = READ_REGISTER_ULONG((PULONG)((PUCHAR)pmu + PMU_STATUS0));
-    ack = READ_REGISTER_ULONG((PULONG)((PUCHAR)pmu + PMU_ACK0));
-    MmUnmapIoSpace((PVOID)pmu, 0x1000);
-    return ((status >> 25) & 1) == 0 && (ack & 1) == 0;
+    return MkSocGpuPowered(Soc);
 }
 
 static void ReadFeatures(MK_GPU *Gpu)
@@ -143,13 +133,17 @@ BOOLEAN MkGpuBringup(MK_GPU *Gpu)
 
 NTSTATUS MkGpuInit(MK_GPU *Gpu)
 {
+    /* No SoC row: nothing is known about where anything is. */
+    if (Gpu->Soc == NULL)
+        return STATUS_NOT_SUPPORTED;
+    MK_LOG(Gpu, L"Soc", Gpu->Soc->Id);
     MK_LOG(Gpu, L"Step", STEP_PMU);
-    if (!PmuSaysGpuIsOn())
+    if (!PmuSaysGpuIsOn(Gpu->Soc))
         return STATUS_DEVICE_NOT_READY;
 
     MK_LOG(Gpu, L"Step", STEP_ID);
     MK_LOG(Gpu, L"GpuId", MK_RD(Gpu, GPU_ID));
-    if ((MK_RD(Gpu, GPU_ID) >> 16) != 0x7402)
+    if (!MkSocGpuIdOk(Gpu->Soc, MK_RD(Gpu, GPU_ID)))
         return STATUS_DEVICE_CONFIGURATION_ERROR;
 
     MK_LOG(Gpu, L"Step", STEP_RESET);

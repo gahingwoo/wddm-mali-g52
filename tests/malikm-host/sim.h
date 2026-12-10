@@ -16,4 +16,7 @@ extern ULONG sim_tile_budget;
 void sim_run(unsigned slot, ULONG tiles);
 extern struct sim_stats sim;
 void sim_reset(void);
+/* The GPU of a SoC (MK_SOC_RK3576, MK_SOC_RK3566): sim_reset with its
+ * feature registers. */
+void sim_reset_soc(ULONG soc);
 void *sim_translate(ULONG64 va, int write, ULONG64 *leaf);
