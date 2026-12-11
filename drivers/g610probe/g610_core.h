@@ -15,6 +15,7 @@
 #include <ntddk.h>
 typedef UCHAR u8;
 typedef USHORT u16;
+typedef SHORT s16;
 typedef ULONG u32;
 typedef ULONGLONG u64;
 typedef SIZE_T usize;
@@ -24,6 +25,7 @@ typedef SIZE_T usize;
 #include <string.h>
 typedef uint8_t u8;
 typedef uint16_t u16;
+typedef int16_t s16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 typedef size_t usize;
@@ -269,6 +271,7 @@ struct g610_vm {
     u32 nallocs;
 };
 
+int g610_vm_alloc(const struct g610_plat *p, struct g610_vm *vm, usize size, struct g610_alloc *out);
 int g610_vm_init(const struct g610_plat *p, struct g610_vm *vm, u32 va_bits, u32 pa_bits);
 int g610_vm_map(const struct g610_plat *p, struct g610_vm *vm, u64 va, u64 pa, usize size, u32 prot);
 void g610_vm_free(const struct g610_plat *p, struct g610_vm *vm);
@@ -323,9 +326,14 @@ struct g610_dev {
     int as_enabled;
     int mcu_started;
     int gpu_quiet;              /* MCU stopped and AS0 off: memory may be freed */
+    int stop_reset;             /* g610_probe_stop() needed a soft reset (every AS is off) */
+    int stopped;                /* g610_probe_stop() ran */
     int step;
     int result;
 };
+
+int g610_poll(struct g610_dev *d, u32 off, u32 mask, u32 want, u32 timeout_us);
+void g610_log_faults(struct g610_dev *d);
 
 /* Runs every step; returns G610_RESULT_*. Never waits longer than its timeouts. */
 int g610_probe_run(struct g610_dev *d, const struct g610_plat *p, const u8 *fw, usize fw_size);
@@ -354,6 +362,7 @@ void g610_probe_stop(struct g610_dev *d);
 #define GLB_IN_SIZE             0x88    /* sizeof, with the u64 alignment */
 
 #define GLB_OUT_ACK             (0x00 / 4)
+#define GLB_OUT_DOORBELL_ACK    (0x08 / 4)
 #define GLB_OUT_HALT_STATUS     (0x10 / 4)
 #define GLB_OUT_SIZE            0x1c
 
@@ -366,6 +375,7 @@ void g610_probe_stop(struct g610_dev *d);
 #define GLB_IDLE_EN             G610_BIT(10)
 #define GLB_STATE_MASK          (7u << 12)
 #define GLB_IDLE                G610_BIT(26)
+#define GLB_EVT_MASK            0x07f00000u     /* bits 26:20 */
 #define GLB_REQ_MASK            0x7ffu
 #define GLB_TIMER_VAL(x)        ((x) & 0x7fffffffu)
 #define GLB_TIMER_SOURCE_GPU_COUNTER 0x80000000u
@@ -390,5 +400,185 @@ void g610_probe_stop(struct g610_dev *d);
 #define PWROFF_HYSTERESIS_US    10000
 
 u32 g610_conv_timeout(u32 timer_hz, u32 timeout_us);
+
+/* ---------------------------------------------------------------- */
+/* M2: one CSG with one CS running a stream the KMD builds          */
+/* ---------------------------------------------------------------- */
+
+/* MMU address space commands (panthor_mmu_regs.h). */
+#define AS_LOCKADDR             0x10
+#define AS_COMMAND_LOCK         2u
+#define AS_COMMAND_UNLOCK       3u
+#define AS_LOCK_REGION_MIN_SIZE (1ull << 15)
+#define MMU_IRQ_AS(as)          ((1u << (as)) | (1u << ((as) + 16)))    /* page fault, bus fault */
+
+/* Command stream group input (struct panthor_fw_csg_input_iface), u32 indices. */
+#define CSG_IN_REQ              (0x00 / 4)
+#define CSG_IN_ACK_IRQ_MASK     (0x04 / 4)
+#define CSG_IN_DOORBELL_REQ     (0x08 / 4)
+#define CSG_IN_CS_IRQ_ACK       (0x0c / 4)
+#define CSG_IN_ALLOW_COMPUTE    (0x20 / 4)      /* u64 */
+#define CSG_IN_ALLOW_FRAGMENT   (0x28 / 4)      /* u64 */
+#define CSG_IN_ALLOW_OTHER      (0x30 / 4)
+#define CSG_IN_ENDPOINT_REQ     (0x34 / 4)
+#define CSG_IN_ENDPOINT_REQ2    (0x38 / 4)      /* u64, interface 4.0 and later */
+#define CSG_IN_SUSPEND_BUF      (0x40 / 4)      /* u64 */
+#define CSG_IN_PROTM_SUSPEND_BUF (0x48 / 4)     /* u64 */
+#define CSG_IN_CONFIG           (0x50 / 4)
+/* Command stream group output (struct panthor_fw_csg_output_iface). */
+#define CSG_OUT_ACK             (0x00 / 4)
+#define CSG_OUT_DOORBELL_ACK    (0x08 / 4)
+#define CSG_OUT_CS_IRQ_REQ      (0x0c / 4)
+#define CSG_OUT_STATUS_EP_CURRENT (0x10 / 4)
+#define CSG_OUT_STATUS_EP_REQ   (0x14 / 4)
+#define CSG_OUT_STATUS_STATE    (0x18 / 4)
+
+#define CSG_STATE_MASK          7u
+#define CSG_STATE_TERMINATE     0u
+#define CSG_STATE_START         1u
+#define CSG_STATE_SUSPEND       2u
+#define CSG_STATE_RESUME        3u
+#define CSG_ENDPOINT_CONFIG     G610_BIT(4)
+#define CSG_STATUS_UPDATE       G610_BIT(5)
+#define CSG_SYNC_UPDATE         G610_BIT(28)
+#define CSG_IDLE                G610_BIT(29)
+#define CSG_DOORBELL            G610_BIT(30)
+#define CSG_PROGRESS_TIMER_EVENT 0x80000000u
+#define CSG_EVT_MASK            (CSG_SYNC_UPDATE | CSG_IDLE | CSG_PROGRESS_TIMER_EVENT)
+
+#define CSG_EP_REQ_COMPUTE(x)   ((u32)(x) & 0xffu)
+#define CSG_EP_REQ_FRAGMENT(x)  (((u32)(x) << 8) & 0xff00u)
+#define CSG_EP_REQ_TILER(x)     (((u32)(x) << 16) & 0xf0000u)
+#define CSG_EP_REQ_PRIORITY(x)  (((u32)(x) << 28) & 0xf0000000u)
+
+/* Command stream input (struct panthor_fw_cs_input_iface). */
+#define CS_IN_REQ               (0x00 / 4)
+#define CS_IN_CONFIG            (0x04 / 4)
+#define CS_IN_ACK_IRQ_MASK      (0x0c / 4)
+#define CS_IN_RINGBUF_BASE      (0x10 / 4)      /* u64 */
+#define CS_IN_RINGBUF_SIZE      (0x18 / 4)
+#define CS_IN_HEAP_START        (0x20 / 4)      /* u64 */
+#define CS_IN_HEAP_END          (0x28 / 4)      /* u64 */
+#define CS_IN_RINGBUF_INPUT     (0x30 / 4)      /* u64 */
+#define CS_IN_RINGBUF_OUTPUT    (0x38 / 4)      /* u64 */
+/* Command stream output (struct panthor_fw_cs_output_iface). */
+#define CS_OUT_ACK              (0x00 / 4)
+#define CS_OUT_STATUS_CMD_PTR   (0x40 / 4)      /* u64 */
+#define CS_OUT_STATUS_WAIT      (0x48 / 4)
+#define CS_OUT_STATUS_SCOREBOARDS (0x5c / 4)
+#define CS_OUT_STATUS_BLOCKED_REASON (0x60 / 4)
+#define CS_OUT_FAULT            (0x80 / 4)
+#define CS_OUT_FATAL            (0x84 / 4)
+#define CS_OUT_FAULT_INFO       (0x88 / 4)      /* u64 */
+#define CS_OUT_FATAL_INFO       (0x90 / 4)      /* u64 */
+
+#define CS_STATE_MASK           7u
+#define CS_STATE_STOP           0u
+#define CS_STATE_START          1u
+#define CS_IDLE_SYNC_WAIT       G610_BIT(8)
+#define CS_IDLE_EMPTY           G610_BIT(10)
+#define CS_TILER_OOM            G610_BIT(26)
+#define CS_PROTM_PENDING        G610_BIT(27)
+#define CS_FATAL                G610_BIT(30)
+#define CS_FAULT                0x80000000u
+#define CS_EVT_MASK             (CS_TILER_OOM | CS_PROTM_PENDING | CS_FATAL | CS_FAULT)
+#define CS_CONFIG_PRIORITY(x)   ((u32)(x) & 0xfu)
+#define CS_CONFIG_DOORBELL(x)   (((u32)(x) << 8) & 0xff00u)
+
+/* Ring buffer interface (struct panthor_fw_ringbuf_{input,output}_iface), u64 indices. */
+#define RB_IN_INSERT            0
+#define RB_IN_EXTRACT           1
+#define RB_OUT_EXTRACT          0
+
+/* CS instructions: Mesa genxml/v10.xml ("CS Opcode" and the CS structs). */
+#define CS_OP_NOP               0
+#define CS_OP_MOVE48            1
+#define CS_OP_MOVE32            2
+#define CS_OP_WAIT              3
+#define CS_OP_STORE_MULTIPLE    21
+#define CS_OP_FLUSH_CACHE2      36
+#define CS_OP_ERROR_BARRIER     47
+#define CS_OP_SYNC_ADD64        51
+#define CS_FLUSH_CLEAN_INV      3u
+#define CS_OTHER_FLUSH_INV      2u
+#define CS_SYNC_SCOPE_SYSTEM    0u
+
+u64 g610_cs_nop(void);
+u64 g610_cs_move48(u32 reg, u64 imm);
+u64 g610_cs_move32(u32 reg, u32 imm);
+u64 g610_cs_wait(u32 sb_mask);
+u64 g610_cs_store_multiple(u32 base_reg, u32 addr_reg, u32 mask, s16 offset);
+u64 g610_cs_flush_cache2(u32 l2, u32 lsc, u32 other, u32 flush_id_reg, u32 wait_mask, u32 signal_slot);
+u64 g610_cs_sync_add64(u32 addr_reg, u32 val_reg, u32 scope, int propagate_err, u32 wait_mask, u32 signal_slot);
+u64 g610_cs_error_barrier(void);
+/* panthor's pack_region_range(): AS_LOCKADDR for [start, start + size). */
+u64 g610_lock_region(u64 start, u64 size);
+
+/* Layout. The user VM (AS1) VAs are above 4 GiB, to use all of MOVE48. */
+#define G610_M2_AS              1
+#define G610_M2_CSG             0
+#define G610_M2_CS              0
+#define G610_M2_DOORBELL        (G610_M2_CSG + 1)       /* panthor: csg_id + 1 */
+#define G610_M2_RING_SIZE       4096u
+#define G610_M2_UVA_RING        0x100000000ull
+#define G610_M2_UVA_SYNC        0x100010000ull
+#define G610_M2_UVA_FILL        0x100020000ull
+#define G610_M2_FILL_WORDS      64u
+#define G610_M2_CANARY          0xdeadc0deu
+#define G610_M2_MVA_QIFACE      0x04100000u     /* in panthor's kernel auto-VA range of the MCU VM */
+#define G610_M2_MVA_SUSPEND     0x04200000u
+/* Registers the KMD's streams use: r0-r15 data, d16 address, d18 value, r20 flush id. */
+#define G610_M2_REG_ADDR        16
+#define G610_M2_REG_VAL         18
+#define G610_M2_REG_FLUSH       20
+#define G610_M2_MIN_REGS        24
+
+enum {
+    G610_STEP_M2_SETUP = 13,    /* buffers, the user VM, MCU-side mappings */
+    G610_STEP_M2_AS1,
+    G610_STEP_M2_CSG_START,
+    G610_STEP_M2_NOP,           /* NOP + SYNC_ADD64, seqno 1 */
+    G610_STEP_M2_FILL,          /* STORE_MULTIPLE fill + SYNC_ADD64, seqno 2 */
+    G610_STEP_M2_SUSPEND,
+    G610_STEP_M2_RESUME,        /* RESUME + SYNC_ADD64, seqno 3 */
+    G610_STEP_M2_TERMINATE,
+    G610_STEP_M2_DONE,
+};
+
+struct g610_m2 {
+    struct g610_dev *d;
+    struct g610_vm uvm;                         /* AS1 */
+    struct g610_alloc ring, sync, fill;         /* in uvm */
+    struct g610_alloc qiface, suspend, protm;   /* in the MCU VM (freed with it) */
+    volatile u32 *csg_in;
+    volatile const u32 *csg_out;
+    volatile u32 *cs_in;
+    volatile const u32 *cs_out;
+    volatile u64 *rb_in;
+    volatile const u64 *rb_out;
+    volatile u64 *syncobj;                      /* struct panthor_syncobj_64b: seqno, status */
+    u32 suspend_size, protm_size, protm_va;
+    u32 wait_all;                               /* every scoreboard slot */
+    u64 insert;
+    int started;                                /* g610_m2_run() got past the checks */
+    int as1_enabled;
+    int as1_stuck;                              /* AS1 could not be turned off */
+    int csg_live;                               /* the CSG may be running: not terminated */
+    u32 csg_irqs;                               /* CSG bit seen on the job line */
+    u32 sync_updates, csg_idles, progress_events, glb_idles;
+    int cs_fault_seen, cs_fatal_seen, cs_oom;
+    u32 cs_fault, cs_fatal;                     /* CS_FAULT / CS_FATAL: exception type and data */
+    u64 cs_fault_info, cs_fatal_info;
+    int irq_missing;                            /* a stream finished but its CSG interrupt never came */
+    int step;
+    int result;                                 /* G610_RESULT_* */
+};
+
+/* Needs a successful g610_probe_run() (OK or NO_IRQ). Returns G610_RESULT_*. */
+int g610_m2_run(struct g610_m2 *m, struct g610_dev *d);
+/* Terminates the CSG and turns AS1 off. Call before g610_probe_stop(). */
+void g610_m2_stop(struct g610_m2 *m);
+/* Frees the user VM, only if g610_probe_stop() left the GPU quiet. */
+void g610_m2_free(struct g610_m2 *m);
 
 #endif

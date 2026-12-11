@@ -57,6 +57,7 @@
   <ItemGroup>
     <ClCompile Include="g610probe.c" />
     <ClCompile Include="g610_core.c" />
+    <ClCompile Include="g610_m2.c" />
   </ItemGroup>
 
   <ItemGroup>

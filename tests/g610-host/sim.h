@@ -24,6 +24,56 @@ struct sim_cfg {
     int gpu_irq_unwired;
     u32 glb_version;
     u32 group_num;
+    /* M2 */
+    int csg_no_ack;             /* CSG requests are never acknowledged */
+    int csg_no_suspend_ack;     /* CSG SUSPEND is never acknowledged */
+    int csg_no_terminate_ack;   /* CSG TERMINATE is never acknowledged */
+    int cs_never_runs;          /* user doorbells are ignored */
+    int fault_store;            /* every STORE_MULTIPLE takes a translation fault */
+    int bad_opcode;             /* opcode + 1 that the CS treats as invalid (CS_FATAL); 0 none */
+    int no_sync_irq;            /* SYNC_UPDATE is never signalled (memory still updated) */
+    u32 csg_suspend_size;       /* 0: 0x1000 */
+    u32 csg_protm_suspend_size;
+};
+
+/* An MMU address space as the hardware latches it. */
+struct sim_as {
+    u64 transtab, memattr, transcfg, lockaddr;      /* written */
+    u64 act_transtab, act_memattr, act_transcfg;    /* latched by UPDATE */
+    u32 updates, locks, unlocks;
+    int locked;
+    u64 lock_base, lock_size;
+    u32 flushes_at_lock;
+    u64 unlocked_base, unlocked_size;               /* last region LOCKed and UNLOCKed */
+    int unlocked_after_boot;
+    u32 fault_status;
+    u64 fault_addr;
+};
+
+#define SIM_GROUPS 8
+#define SIM_STREAMS 8
+#define SIM_REGS 96
+
+struct sim_cs {
+    u32 state;
+    u32 regs[SIM_REGS];
+    u32 pending_store;          /* a STORE_MULTIPLE not yet waited for */
+    int dead;                   /* stopped by a fault or fatal error */
+    u32 doorbell;
+    u64 ring_base, ring_in, ring_out;
+    u32 ring_size, as;
+    u32 executed, stores, flushes, sync_adds, nops, barriers;
+};
+
+struct sim_csg {
+    u32 state;
+    int running, suspended;
+    u32 as;
+    u64 suspend_buf;
+    u32 ep_req;
+    u64 allow_compute, allow_fragment;
+    u32 starts, suspends, resumes, terminates;
+    struct sim_cs cs[SIM_STREAMS];
 };
 
 struct sim_mem {
@@ -42,9 +92,12 @@ struct sim {
     u32 gpu_raw, gpu_mask, job_raw, job_mask, mmu_raw, mmu_mask;
     u32 l2_ready, l2_pwrtrans;
     u32 coherency;
-    u64 as_transtab, as_memattr, as_transcfg;      /* written */
-    u64 act_transtab, act_memattr, act_transcfg;   /* latched by UPDATE */
-    u32 as_updates;
+    struct sim_as as[8];
+    struct sim_csg csg[SIM_GROUPS];
+    u32 flushes;                /* GPU_CMD cache flushes */
+    u32 user_doorbells, stray_doorbells;
+    u32 sync_irqs;
+    int freed_while_as_live;
     u32 mcu_status;
     int mcu_booted, mcu_ever_ran;
     u32 resets;
@@ -74,6 +127,7 @@ struct sim_xlat {
     int fault;                  /* 0, or the level that faulted + 1 */
 };
 int sim_translate(struct sim *s, u64 va, int write, int exec, struct sim_xlat *x);
+int sim_translate_as(struct sim *s, u32 as, u64 va, int write, int exec, struct sim_xlat *x);
 
 /* Log captured from the plat callbacks. */
 int log_get(const char *name, u64 *val);
