@@ -1,0 +1,60 @@
+;
+; g610probe.inf - milestone M1: boot the Mali-G610 MCU on RK3588 (TaishanPi 4M).
+; Binds ACPI\RKCP7410 (the GPU in the edk2 TaishanPi 4M DSDT).
+; Not shipped with mali_csffw.bin: copy arch10.8/mali_csffw.bin from
+; linux-firmware to %SystemRoot%\System32\drivers first (see README.md).
+;
+; SPDX-License-Identifier: GPL-2.0
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider    = %ProviderName%
+DriverVer   = ; set by stampinf during build
+CatalogFile = g610probe.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+g610probe.sys = 1
+
+[Manufacturer]
+%ProviderName% = Standard,NTARM64.10.0...16299
+
+[Standard.NTARM64.10.0...16299]
+%G610.DeviceDesc% = G610_Inst,ACPI\RKCP7410
+
+[G610_Inst.NT]
+CopyFiles = G610_CopyFiles
+
+[G610_CopyFiles]
+g610probe.sys
+
+[G610_Inst.NT.Services]
+AddService = g610probe,0x00000002,G610_Service
+
+[G610_Service]
+DisplayName   = %G610.SvcDesc%
+ServiceType   = 1 ; SERVICE_KERNEL_DRIVER
+StartType     = 3 ; SERVICE_DEMAND_START
+ErrorControl  = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\g610probe.sys
+
+[G610_Inst.NT.Wdf]
+KmdfService = g610probe, G610_wdfsect
+
+[G610_wdfsect]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+ProviderName     = "wddm-mali-g52"
+DiskName         = "Mali-G610 M1 probe"
+G610.DeviceDesc  = "Arm Mali-G610 (M1 probe)"
+G610.SvcDesc     = "Arm Mali-G610 M1 probe"

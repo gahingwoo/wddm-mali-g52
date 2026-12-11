@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        driver: [m1probe, malikm, malidod, maliwddm]
+        driver: [m1probe, g610probe, malikm, malidod, maliwddm]
     env:
       DRV: ${{ matrix.driver }}
     steps:
@@ -186,6 +186,15 @@ jobs:
         run: make -C tests/overlap-host run
       - name: the UMD's video backend and the VDPU383 register builders, fake decoder, against vdpu383test's registers (video/vdec.c)
         run: make -C tests/vdec-host run
+      - name: g610probe's core against the real arch10.8 mali_csffw.bin and a simulated Mali-G610
+        run: |
+          # Fetched, never committed: the blob is Arm's (LICENCE.mali-csffw-vpu).
+          rev=930ef9046e3848df688d98b7d5e68154b031dc66
+          fw="$RUNNER_TEMP/mali_csffw.bin"
+          curl -fsSL -o "$fw" "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/arm/mali/arch10.8/mali_csffw.bin?id=$rev" ||
+            curl -fsSL -o "$fw" "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$rev/arm/mali/arch10.8/mali_csffw.bin"
+          echo "a27847ea11f8efb3136340c3ba8aab413ae25145eeb4a7f64ff5edd829a2405b  $fw" | sha256sum -c
+          make -C tests/g610-host run FW="$fw"
 
   umd:
     # The UMD for the package: mesa.yml's Panfrost build of the same inputs.

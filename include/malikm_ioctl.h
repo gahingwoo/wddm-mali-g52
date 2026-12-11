@@ -68,6 +68,60 @@ typedef signed __int64   mk_s64;
 #define MALIKM_NR_PANFROST_GET_PARAM    0x44
 #define MALIKM_NR_PANFROST_GET_BO_OFFSET 0x45
 #define MALIKM_NR_PANFROST_MADVISE      0x48
+/* drmGetCap goes to a Panthor device as DRM_IOCTL_GET_CAP. */
+#define MALIKM_NR_GET_CAP               0x0C
+#define MALIKM_NR_SYNCOBJ_TIMELINE_WAIT 0xCA
+#define MALIKM_NR_SYNCOBJ_QUERY         0xCB
+#define MALIKM_NR_SYNCOBJ_TRANSFER      0xCC
+#define MALIKM_NR_SYNCOBJ_TIMELINE_SIGNAL 0xCD
+
+/* Panthor, Linux's uAPI for Mali CSF GPUs (the RK3588's G610), on the same
+ * transport. A device names the uAPI it speaks in MALIKM_VERSION.Name,
+ * "panfrost" or "panthor"; the numbers below overlap Panfrost's, so the
+ * shim asks before it marshals anything (win32-compat/malikm_panthor.c).
+ *
+ * Arrays travel as for Panfrost, with more of them: a drm_panthor_obj_array
+ * names an array appended to the message, its "array" field rewritten to
+ * the byte offset from the start of the Linux struct (0 stays NULL), and
+ * the arrays inside those elements (a VM_BIND op's or a queue
+ * submission's syncs) are appended in turn and rewritten the same way.
+ * BO_SET_LABEL's string is appended with its NUL. DEV_QUERY's pointer names
+ * zeroed space of the caller's size for the driver to fill. What the driver
+ * writes into appended data that the caller needs back (the DEV_QUERY
+ * answer, the VAs of KMD_VA maps, SYNCOBJ_QUERY's points) the shim copies
+ * back. Timeouts become relative, as for Panfrost. */
+#define MALIKM_NR_PANTHOR_DEV_QUERY         0x40
+#define MALIKM_NR_PANTHOR_VM_CREATE         0x41
+#define MALIKM_NR_PANTHOR_VM_DESTROY        0x42
+#define MALIKM_NR_PANTHOR_VM_BIND           0x43
+#define MALIKM_NR_PANTHOR_VM_GET_STATE      0x44
+#define MALIKM_NR_PANTHOR_BO_CREATE         0x45
+#define MALIKM_NR_PANTHOR_BO_MMAP_OFFSET    0x46
+#define MALIKM_NR_PANTHOR_GROUP_CREATE      0x47
+#define MALIKM_NR_PANTHOR_GROUP_DESTROY     0x48
+#define MALIKM_NR_PANTHOR_GROUP_SUBMIT      0x49
+#define MALIKM_NR_PANTHOR_GROUP_GET_STATE   0x4A
+#define MALIKM_NR_PANTHOR_TILER_HEAP_CREATE 0x4B
+#define MALIKM_NR_PANTHOR_TILER_HEAP_DESTROY 0x4C
+#define MALIKM_NR_PANTHOR_BO_SET_LABEL      0x4D
+#define MALIKM_NR_PANTHOR_SET_USER_MMIO_OFFSET 0x4E
+#define MALIKM_NR_PANTHOR_BO_SYNC           0x4F
+#define MALIKM_NR_PANTHOR_BO_QUERY_INFO     0x50
+
+/* GPU VAs chosen by the driver (mesa-patches/0089, panthor_kmod.h): a
+ * driver that answers this capability with 1 gets MAP ops flagged
+ * MALIKM_PANTHOR_VM_BIND_OP_MAP_KMD_VA with the alignment in va, and
+ * writes the VA it chose there. */
+#define MALIKM_CAP_PANTHOR_KMD_VA       0x4d4b0001
+#define MALIKM_PANTHOR_VM_BIND_OP_MAP_KMD_VA (1u << 27)
+
+/* IOCTL_MALIKM_MAP of Offset 0 on a Panthor device: the user MMIO page,
+ * read-only, whose first word is LATEST_FLUSH_ID. Mesa maps
+ * DRM_PANTHOR_USER_FLUSH_ID_MMIO_OFFSET (1 << 43 when long is 32 bits),
+ * and its off_t is 32 bits on Windows, so what arrives is 0: no BO has
+ * handle 0. */
+#define MALIKM_MMAP_USER_MMIO           0
+
 /* Not DRM: a sync file has no Windows equivalent, so the shim keeps one as
  * the fence's sequence number and these move it in and out of a syncobj. */
 #define MALIKM_NR_SYNCOBJ_EXPORT_SEQ    0xF0
@@ -92,7 +146,7 @@ typedef struct _MALIKM_UNMAP {
 
 typedef struct _MALIKM_VERSION {
     mk_s32 Major, Minor, Patch;
-    char   Name[16];    /* "panfrost" */
+    char   Name[16];    /* "panfrost", or "panthor" (see above) */
 } MALIKM_VERSION;
 
 /* MMAP_BO's fake offset: the BO handle, in pages. Mesa carries it in an

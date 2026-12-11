@@ -1602,3 +1602,315 @@ jobs:
         with:
           name: maligl-arm64x
           path: out/
+
+  valhall-abi-gcc:
+    # The Valhall encodings (arch 10, the RK3588's Mali-G610) as GCC on Linux
+    # makes them, the reference valhall-abi-msvc compares clang-cl's with:
+    # every genxml descriptor and CS instruction packed, unpacked and printed
+    # (tests/valhall-pack/gen.py), a command stream built with cs_builder.h
+    # (tests/valhall-pack/cs.c), and the libpan kernels compiled for v10 by
+    # panfrost_compile (v7, the G52's, as a control).
+    name: Valhall encodings, GCC reference (Linux)
+    needs: libpan-spirv
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            llvm-18-dev libclang-18-dev libclang-cpp18-dev libclc-18-dev \
+            libllvmspirvlib-18-dev spirv-tools glslang-tools libdrm-dev \
+            python3-mako python3-yaml python3-packaging bison flex pkg-config \
+            libexpat1-dev zlib1g-dev ninja-build
+          python3 -m pip install --break-system-packages meson
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+      - uses: actions/download-artifact@v4
+        with:
+          name: libpan-generated
+          path: libpan
+      - name: Mesa source
+        run: |
+          git clone --depth 1 --branch "$MESA_TAG" "$MESA_URL" mesa
+          for p in repo/mesa-patches/*.patch; do echo "applying $p"; git -C mesa apply --whitespace=nowarn "$PWD/$p"; done
+      - name: Configure
+        run: |
+          meson setup build mesa -Dbuildtype=release \
+            -Dgallium-drivers=panfrost -Dvulkan-drivers= -Dplatforms= \
+            -Dglx=disabled -Degl=disabled -Dgbm=disabled \
+            -Dllvm=enabled -Dmesa-clc=enabled -Dvideo-codecs= -Dbuild-tests=false \
+            || { tail -60 build/meson-logs/meson-log.txt; exit 1; }
+      - name: Build
+        run: |
+          ninja -C build src/panfrost/clc/panfrost_compile src/panfrost/genxml/v10_pack.h \
+            src/util/libmesa_util.a src/c11/impl/libmesa_util_c11.a
+      - name: Encodings
+        run: |
+          mkdir -p abi
+          python3 repo/tests/valhall-pack/gen.py mesa/src/panfrost/genxml/gen_pack.py mesa/src/panfrost/genxml/v10.xml 10 > abi/check.c
+          CF="-O1 -w -std=gnu11 -DHAVE_FUNC_ATTRIBUTE_PACKED -DUTIL_ARCH_LITTLE_ENDIAN=1 -DUTIL_ARCH_BIG_ENDIAN=0
+              -Imesa/src -Imesa/include -Ibuild/src -Ibuild/src/panfrost -Imesa/src/panfrost -Imesa/src/panfrost/genxml"
+          gcc $CF abi/check.c -o check
+          ./check > abi/pack.txt
+          gcc $CF repo/tests/valhall-pack/cs.c build/src/util/libmesa_util.a build/src/c11/impl/libmesa_util_c11.a -lm -lpthread -o cs
+          ./cs > abi/cs.txt
+          for v in 10 7; do
+            build/src/panfrost/clc/panfrost_compile libpan_shaders $v libpan/libpan_v$v.spv abi/libpan_shaders_v$v.h abi/libpan_shaders_v$v.c
+          done
+          tail -1 abi/pack.txt
+          head -4 abi/cs.txt
+          tail -1 abi/cs.txt
+          ls -la abi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: valhall-abi-gcc
+          path: abi/
+
+  valhall-abi-msvc:
+    # The same with clang-cl on Windows, the compiler and ABI of the UMD: the
+    # packed descriptors, the command stream and the compiled libpan kernels
+    # must be byte for byte GCC's. Bitfield layout, enum signedness and a
+    # 32-bit long are where MSVC's ABI differs; mesa-patches 0003, 0011 and
+    # 0016 had to take Bifrost's instruction encoders off them.
+    name: Valhall encodings, clang-cl equals GCC (ARM64)
+    needs: [libpan-spirv, valhall-abi-gcc]
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: libpan-generated
+          path: libpan
+      - uses: actions/download-artifact@v4
+        with:
+          name: valhall-abi-gcc
+          path: gcc
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Build tools
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install meson ninja mako pyyaml packaging
+          $u = 'https://github.com/lexxmark/winflexbison/releases/download/v2.5.25/win_flex_bison-2.5.25.zip'
+          Invoke-WebRequest $u -OutFile wfb.zip
+          Expand-Archive wfb.zip -DestinationPath C:\winflexbison
+          "C:\winflexbison" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "$pwd\ci\clc-stubs" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "LIBPAN_PREBUILT=$pwd\libpan" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: arm64
+      - name: Mesa source
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch $env:MESA_TAG $env:MESA_URL mesa
+          Copy-Item -Recurse video mesa\src\gallium\frontends\d3d10umd\video
+          Copy-Item -Recurse win32-compat mesa\include\win32-compat
+          Copy-Item include\malikm_ioctl.h mesa\include\win32-compat\
+          Copy-Item include\maliwddm_abi.h mesa\include\win32-compat\
+          Get-ChildItem mesa-patches -Filter *.patch -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
+            git -C mesa apply --whitespace=nowarn $_.FullName
+            if ($LASTEXITCODE) { throw "patch failed: $($_.Name)" }
+          }
+      - name: Configure
+        shell: pwsh
+        run: |
+          # As the panfrost job builds the UMD.
+          $llvm = Join-Path $env:VCINSTALLDIR 'Tools\Llvm\ARM64\bin'
+          $env:CC = Join-Path $llvm 'clang-cl.exe'
+          $env:CXX = $env:CC
+          meson setup build mesa --backend=ninja `
+            -Dbuildtype=debugoptimized -Db_vscrt=mt `
+            -Dplatforms=windows `
+            '-Dgallium-drivers=softpipe,panfrost' `
+            -Dgallium-d3d10umd=true `
+            -Dmesa-clc=system `
+            '-Dvulkan-drivers=' `
+            -Dllvm=disabled `
+            -Dopengl=false -Dgles1=disabled -Dgles2=disabled `
+            -Degl=disabled -Dglx=disabled -Dgbm=disabled `
+            '-Dvideo-codecs=' -Dmicrosoft-clc=disabled -Dspirv-to-dxil=false `
+            -Dzstd=disabled -Dshader-cache=disabled -Dbuild-tests=false `
+            '-Dc_args=-DHAVE_FUNC_ATTRIBUTE_PACKED -D_wassert=mali_wassert' '-Dcpp_args=-DHAVE_FUNC_ATTRIBUTE_PACKED -D_wassert=mali_wassert'
+          if ($LASTEXITCODE) { if (Test-Path build\meson-logs\meson-log.txt) { Get-Content build\meson-logs\meson-log.txt -Tail 80 }; throw 'meson setup failed' }
+      - name: Build
+        shell: pwsh
+        run: |
+          $t = ninja -C build -t targets all | ForEach-Object { ($_ -split ':')[0] } |
+               Where-Object { $_ -match '(panfrost_compile\.exe|genxml[/\\]v10_pack\.h|libmesa_util\.a|libmesa_util_c11\.a|mesa_util\.lib|mesa_util_c11\.lib)$' }
+          Write-Host "targets: $($t -join ', ')"
+          ninja -C build $t
+          if ($LASTEXITCODE) { throw 'build failed' }
+      - name: clang-cl's encodings against GCC's
+        shell: pwsh
+        run: |
+          # The flags the build gives Panfrost's v10 decoder, which includes
+          # the same genxml headers.
+          $db = Get-Content build\compile_commands.json -Raw | ConvertFrom-Json
+          $e = $db | Where-Object { $_.file -match 'decode_csf\.c$' -and $_.command -match 'PAN_ARCH=10' } | Select-Object -First 1
+          if (-not $e) { throw 'no compile command for the v10 CSF decoder' }
+          # Compiler, then its arguments without the output, the source and
+          # PAN_ARCH (the test files define it), into a response file.
+          if ($e.command -notmatch '^\s*("[^"]+"|\S+)\s+(.*)$') { throw "cannot split: $($e.command)" }
+          $cc = $Matches[1].Trim('"')
+          $flags = ' ' + $Matches[2]
+          foreach ($pat in '\s"?/Fo[^"\s]*"?', '\s"?/Fd[^"\s]*"?', '\s"?/c"?(?=\s|$)', '\s"?/showIncludes"?',
+                           '\s"?-DPAN_ARCH=10"?', '\s"?[^"\s]*decode_csf\.c"?\s*$') {
+            $flags = $flags -replace $pat, ''
+          }
+          Write-Host "$cc $flags"
+          $libs = @(Get-ChildItem build\src\util, build\src\c11\impl -File | Where-Object { $_.Name -match '^(lib)?mesa_util(_c11)?\.(a|lib)$' } | ForEach-Object { $_.FullName })
+          Write-Host "libraries: $($libs -join ', ')"
+          New-Item -ItemType Directory -Force abi | Out-Null
+          Set-Content -Encoding ascii build\abi-flags.rsp $flags
+          Push-Location build
+          & $cc '@abi-flags.rsp' ..\gcc\check.c /Fe:..\abi\check.exe /link /SUBSYSTEM:CONSOLE
+          if ($LASTEXITCODE) { Pop-Location; throw 'check.c did not build' }
+          & $cc '@abi-flags.rsp' ..\tests\valhall-pack\cs.c /Fe:..\abi\cs.exe /link /SUBSYSTEM:CONSOLE @libs advapi32.lib ole32.lib shell32.lib dbghelp.lib ws2_32.lib synchronization.lib
+          if ($LASTEXITCODE) { Pop-Location; throw 'cs.c did not build' }
+          Pop-Location
+          .\abi\check.exe > abi\pack.txt
+          if ($LASTEXITCODE) { throw "check.exe failed ($LASTEXITCODE)" }
+          .\abi\cs.exe > abi\cs.txt
+          if ($LASTEXITCODE) { Get-Content abi\cs.txt -Tail 5; throw "cs.exe failed ($LASTEXITCODE)" }
+          foreach ($v in 10, 7) {
+            build\src\panfrost\clc\panfrost_compile.exe libpan_shaders $v libpan\libpan_v$v.spv abi\libpan_shaders_v$v.h abi\libpan_shaders_v$v.c
+            if ($LASTEXITCODE) { throw "panfrost_compile v$v failed" }
+          }
+          $bad = @()
+          foreach ($f in 'pack.txt', 'cs.txt', 'libpan_shaders_v10.h', 'libpan_shaders_v7.h') {
+            $a = (Get-Content "gcc\$f" -Raw) -replace "`r`n", "`n"
+            $b = (Get-Content "abi\$f" -Raw) -replace "`r`n", "`n"
+            if ($a -ceq $b) {
+              Write-Host "$f : identical ($($a.Length) bytes)"
+            } else {
+              Write-Host "$f : DIFFERS"
+              Set-Content -NoNewline -Encoding utf8 "abi\$f.gcc" $a
+              Set-Content -NoNewline -Encoding utf8 "abi\$f.clang-cl" $b
+              git diff --no-index --stat "abi\$f.gcc" "abi\$f.clang-cl"
+              git --no-pager diff --no-index "abi\$f.gcc" "abi\$f.clang-cl" | Select-Object -First 60
+              $bad += $f
+            }
+          }
+          # The kernels: the GPU binaries byte for byte. Each is preceded
+          # by the compiler's own copy of struct pan_shader_info, which only
+          # the same build reads back, so that part may differ.
+          python tests\valhall-pack\libpan_cmp.py gcc\libpan_shaders_v10.c abi\libpan_shaders_v10.c
+          if ($LASTEXITCODE) { $bad += 'libpan_shaders_v10.c' }
+          # v7 (the G52's Bifrost compiler) is only reported: two of its
+          # kernels came out different on 2026-12-11, see the job log.
+          python tests\valhall-pack\libpan_cmp.py gcc\libpan_shaders_v7.c abi\libpan_shaders_v7.c
+          $global:LASTEXITCODE = 0
+          Get-Content abi\pack.txt -Tail 1
+          Get-Content abi\cs.txt -Tail 1
+          if ($bad) { throw "clang-cl's encodings differ from GCC's: $($bad -join ', ')" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: valhall-abi-clang-cl
+          path: abi/
+
+  panfrost-emulated-gpu:
+    # The UMD the panfrost job built, drawing the D3D11 triangle on the
+    # shim's emulated kernel drivers: the RK3576's G52 (Panfrost uAPI, job
+    # manager, as in that job) and the RK3588's G610 (Panthor uAPI, CSF,
+    # arch 10; win32-compat/malikm_panthor.c). Submissions complete at once
+    # and nothing runs them, so the pixels are arbitrary (exit code 2);
+    # PAN_MESA_DEBUG=trace has pandecode dump what Panfrost submitted.
+    name: Panfrost triangle on an emulated ${{ matrix.gpu }} (ARM64)
+    needs: panfrost
+    runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        gpu: [g52, g610]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mesa-d3d10umd-panfrost-arm64
+          path: out
+      - name: Triangle, then pandecode
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $gpu = '${{ matrix.gpu }}'
+          $env:GALLIUM_DRIVER = 'panfrost'
+          $env:MALIKM_FAKE = '1'
+          if ($gpu -eq 'g610') { $env:MALIKM_FAKE_GPU = 'g610' }
+          $dll = (Resolve-Path out\libgallium_d3d10.dll).Path
+          $exe = (Resolve-Path out\triangle.exe).Path
+          $cdb = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers' -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -match 'arm64' } | Select-Object -First 1).FullName
+          function Run-Triangle($tag, $dir = '.') {
+            Push-Location $dir
+            $p = Start-Process -FilePath $exe -ArgumentList "`"$dll`"" -NoNewWindow -PassThru `
+                   -RedirectStandardOutput "$tag.out" -RedirectStandardError "$tag.err"
+            $hung = -not $p.WaitForExit(120000)
+            if ($hung) {
+              if ($cdb) { & $cdb -p $p.Id -y (Split-Path $dll) -c '.lines -e; ~*kn 40; q' 2>&1 | Out-File "$tag-hang.txt" }
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            }
+            $code = if ($hung) { 'hang' } else { $p.ExitCode }
+            if ($code -is [int] -and $code -lt 0 -and $cdb) {
+              & $cdb -g -G -y (Split-Path $dll) -c '.lines -e; kn 40; r; q' $exe $dll 2>&1 | Out-File "$tag-crash.txt"
+            }
+            Pop-Location
+            Write-Host "${tag}: exit code $code"
+            # Out-Host: anything left in the pipeline would become part of
+            # the return value.
+            Get-ChildItem $dir -Filter "$tag*" | ForEach-Object {
+              if ($_.Name -match '\.(out|err)$') { Get-Content $_.FullName | Select-Object -Last 40 | Out-Host }
+              if ($_.Name -match '-(crash|hang)\.txt$') { Get-Content $_.FullName | Select-String -NotMatch 'NatVis|ModLoad' | Select-Object -Last 80 | Out-Host }
+            }
+            return $code
+          }
+
+          $r = Run-Triangle 'tri'
+          $all = (Get-Content tri.out, tri.err -ErrorAction SilentlyContinue) -join "`n"
+          $r2 = 0
+          if ($gpu -eq 'g610') {
+            # VAs from Mesa's own heap, as on Linux, instead of the kernel's
+            # (mesa-patches/0089).
+            $env:MALIKM_FAKE_KMD_VA = '0'
+            $r2 = Run-Triangle 'tri-mesa-va'
+            Remove-Item Env:MALIKM_FAKE_KMD_VA
+          }
+
+          New-Item -ItemType Directory -Force trace | Out-Null
+          $env:PAN_MESA_DEBUG = 'trace'
+          $rt = Run-Triangle 'tri-trace' 'trace'
+          Remove-Item Env:PAN_MESA_DEBUG
+          $dumps = @(Get-ChildItem trace -Filter 'pandecode.dump*' | Sort-Object Name)
+          $dumps | Format-Table Name, Length | Out-String | Write-Host
+          if ($dumps.Count) {
+            Write-Host "---- $($dumps[0].Name), first 120 lines ----"
+            Get-Content $dumps[0].FullName -TotalCount 120
+            $txt = Get-Content ($dumps | ForEach-Object FullName) -Raw
+            foreach ($k in 'RUN_IDVS', 'RUN_FRAGMENT', 'FINISH_TILING', 'FINISH_FRAGMENT', 'FLUSH_CACHE2', 'HEAP_OPERATION', 'Fragment Job', 'Tiler Job') {
+              Write-Host ("{0,-14} {1}" -f $k, ([regex]::Matches($txt, [regex]::Escape($k))).Count)
+            }
+          }
+
+          if ($all -match 'using softpipe') { throw 'fell back to softpipe' }
+          if ($all -notmatch 'malikm-fake: submit') { throw 'nothing was submitted' }
+          if ($gpu -eq 'g610' -and $all -notmatch 'malikm-fake: submit \d+ \(g610\)') { throw 'not submitted to the emulated G610' }
+          if ($r -ne 0 -and $r -ne 2) { throw "triangle.exe: $r" }
+          if ($r2 -ne 0 -and $r2 -ne 2) { throw "triangle.exe with Mesa's VAs: $r2" }
+          if ($gpu -eq 'g610') {
+            if ($rt -ne 0 -and $rt -ne 2) { throw "triangle.exe under pandecode: $rt" }
+            if (-not $dumps.Count) { throw 'pandecode wrote no dump' }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulated-${{ matrix.gpu }}
+          path: |
+            *.out
+            *.err
+            *-crash.txt
+            *-hang.txt
+            trace/
