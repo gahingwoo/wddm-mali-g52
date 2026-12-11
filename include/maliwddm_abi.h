@@ -47,6 +47,15 @@ typedef struct _MW_ALLOCATION_INFO {
 
 /* A render's command buffer is a sequence of these. */
 #define MW_CMD_JOB              1       /* run one job chain, wait for it */
+/* In Type, with MW_CMD_JOB, on a render's first command only: a vertex/
+ * tiler chain (slot 1) the UMD has checked against the fragment chain of
+ * the render before it on the same context (different tiler heap, no
+ * buffer one writes and the other touches). With the setting JobOverlap
+ * the KMD may start it while that fragment chain still runs
+ * (docs/PERF.md, "Two job slots at once"). A KMD without the setting
+ * ignores it; the UMD sets it only when MW_UMD_FLAG_JOB_OVERLAP says so. */
+#define MW_CMD_FLAG_OVERLAP     0x100u
+#define MW_CMD_TYPE(t)          ((t) & 0xFFu)
 
 typedef struct _MW_COMMAND {
     mw_u32 Type;                        /* MW_CMD_* */
@@ -166,9 +175,14 @@ typedef struct _MW_UMD_COUNT {
 #define MW_UMD_FLAG_COPY_BATCH  0x8     /* UmdCopyBatch (on unless 0): a GPU copy is a draw in
                                          * the batches the UMD has open, not two flushes and
                                          * a job of its own (docs/PERF.md, "DWM's copies") */
-#define MW_UMD_FLAG_SKIP_CACHED 0x10    /* UmdSkipCachedBos (on unless 0): BOs in Panfrost's BO
+#define MW_UMD_FLAG_JOB_OVERLAP 0x10    /* JobOverlap (off unless 1): mark vertex/tiler chains
+                                         * that may overlap the fragment chain before them
+                                         * (MW_CMD_FLAG_OVERLAP); the same bit as Mesa's
+                                         * MALI_COUNT_FLAG_JOB_OVERLAP (mesa-patches/0095) */
+#define MW_UMD_FLAG_SKIP_CACHED 0x20    /* UmdSkipCachedBos (on unless 0): BOs in Panfrost's BO
                                          * cache are left out of the residency part of each
-                                         * render's allocation list */
+                                         * render's allocation list; the shim's alone, Mesa
+                                         * does not see it */
 #define MW_UMD_FLAG_VALID       0x80000000u
 
 typedef struct _MW_ESCAPE_UMD_DATA {
@@ -348,6 +362,18 @@ typedef struct _MW_ESCAPE_STATS_DATA {
     mw_u32 UmdFlags;                    /* MW_UMD_FLAG_* the KMD hands out now */
     MW_UMD_COUNT Umd[MW_UMD_KINDS];
     MW_UMD_PROC UmdProc[MW_UMD_PROCS];
+    /* Two job slots at once (settings JobOverlap and JobFlushReduce; 0
+     * from a driver without them). BusyTicks: time at least one chain
+     * was on the GPU; OverlapTicks: time two were. With JobOverlap off
+     * BusyTicks is the sum of the slots' times. OverlapWhy counts, once
+     * per fragment chain, why the next submission's vertex/tiler chain
+     * did not start beside it (MW_OVL_* in overlap_calc.h: [0] it was
+     * not marked by the UMD, [1] another context, [2] not a vertex/tiler
+     * chain, [3] a preemption or clock change waited). */
+    mw_u32 JobOverlap, JobFlushReduce;
+    mw_u32 OverlapStarts, OverlapWhy[4];
+    mw_u32 Reserved2;
+    mw_u64 BusyTicks, OverlapTicks;
 } MW_ESCAPE_STATS_DATA;
 
 /* GPU memory: what is allocated, what VidMm has made resident, and by which

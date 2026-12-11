@@ -1,0 +1,334 @@
+diff --git a/src/gallium/drivers/panfrost/pan_device.c b/src/gallium/drivers/panfrost/pan_device.c
+index 6a425d0..298497b 100644
+--- a/src/gallium/drivers/panfrost/pan_device.c
++++ b/src/gallium/drivers/panfrost/pan_device.c
+@@ -160,6 +160,8 @@ panfrost_close_device(struct panfrost_device *dev)
+    if (dev->model) {
+       pthread_mutex_destroy(&dev->submit_lock);
+       panfrost_bo_unreference(dev->tiler_heap);
++      panfrost_bo_unreference(dev->tiler_heap_alt);
++      util_dynarray_fini(&dev->jm_ovl.access);
+       panfrost_bo_unreference(dev->sample_positions);
+       panfrost_bo_cache_evict_all(dev);
+       pthread_mutex_destroy(&dev->bo_cache.lock);
+diff --git a/src/gallium/drivers/panfrost/pan_device.h b/src/gallium/drivers/panfrost/pan_device.h
+index 34c239c..e2dd42a 100644
+--- a/src/gallium/drivers/panfrost/pan_device.h
++++ b/src/gallium/drivers/panfrost/pan_device.h
+@@ -145,6 +145,21 @@ struct panfrost_device {
+ 
+    struct panfrost_bo *tiler_heap;
+ 
++   /* JobOverlap (Windows, maliwddm; pan_jm.c): a second heap, made the
++    * first time the kernel driver asks for overlap, so the vertex/tiler
++    * chain of one batch can write one heap while the fragment chain
++    * submitted before it still reads the other; the heap the next batch
++    * takes; and what the last fragment chain submitted touches. Under
++    * submit_lock. */
++   struct panfrost_bo *tiler_heap_alt;
++   unsigned tiler_heap_turn;
++   struct {
++      bool valid;                  /* the last submission was a fragment chain */
++      struct panfrost_bo *heap;    /* the heap it reads, NULL for none */
++      struct util_dynarray access; /* its batch's pan_bo_access, by BO handle */
++      unsigned marked, refused[4]; /* for the log */
++   } jm_ovl;
++
+    /* The tiler heap is shared by all contexts, and is written by tiler
+     * jobs and read by fragment job. We need to ensure that a
+     * vertex/tiler job chain from one context is not inserted between
+diff --git a/src/gallium/drivers/panfrost/pan_jm.c b/src/gallium/drivers/panfrost/pan_jm.c
+index 57ba7b3..5bf6ccc 100644
+--- a/src/gallium/drivers/panfrost/pan_jm.c
++++ b/src/gallium/drivers/panfrost/pan_jm.c
+@@ -21,6 +21,86 @@
+ #error "JM helpers are only used for gen < 10"
+ #endif
+ 
++#ifdef _WIN32
++#include <stdlib.h>
++#include "util/mali_count.h"
++
++void DebugPrintf(const char *format, ...);
++
++/*
++ * JobOverlap (maliwddm; docs/PERF.md, "Two job slots at once").
++ *
++ * maliwddm can start a batch's vertex/tiler chain on job slot 1 while the
++ * fragment chain submitted just before it on the same context still runs
++ * on slot 0, when the chain carries this mark. On Linux the kernel orders
++ * the two by the buffers both submissions list (all of them as written,
++ * the tiler heap and the sample positions included, so they never
++ * overlap within a process); here nothing would, so the mark is given
++ * only when the two cannot interfere:
++ *   - they use different tiler heaps: the tiler writes the heap that the
++ *     fragment chain of the batch before reads, so with overlap on every
++ *     other batch takes a second heap (jm_tiler_heap);
++ *   - no buffer the fragment chain touches is written by this batch's
++ *     vertex/tiler stage, and none it writes is touched by that stage, by
++ *     the per-batch access flags (PAN_BO_ACCESS_VERTEX_TILER, _FRAGMENT;
++ *     a flag word without a stage counts as both);
++ *   - the batch waits on no fence from elsewhere;
++ *   - the fragment chain was the last thing this device submitted.
++ * The batches' own pool buffers are not compared: a pool buffer is used
++ * again only once panfrost_bo_wait finds it idle, and the shim answers
++ * that for the buffer's last submission, which completes in order.
++ * The bit is MALIKM_JD_REQ_OVERLAP (include/malikm_ioctl.h); the shim
++ * turns it into MW_CMD_FLAG_OVERLAP for maliwddm. Not board-tested.
++ */
++#define PAN_JD_REQ_MALIKM_OVERLAP (1u << 30)
++
++/* On when maliwddm hands out MW_UMD_FLAG_JOB_OVERLAP (setting JobOverlap).
++ * D3D10UMD_JOBOVERLAP=0 or 1 in the environment overrides it for one
++ * process (CI, where there is no KMD). */
++static bool
++jm_overlap_on(void)
++{
++   static int env = -2;
++   if (env == -2) {
++      const char *e = getenv("D3D10UMD_JOBOVERLAP");
++      env = e && *e ? (atoi(e) != 0) : -1;
++   }
++   if (env >= 0)
++      return env;
++   uint32_t f = mali_count_flags();
++   /* ~0 is "no answer from the KMD yet": off until there is one. */
++   return f != 0xFFFFFFFFu && (f & MALI_COUNT_FLAG_VALID) &&
++          (f & MALI_COUNT_FLAG_JOB_OVERLAP);
++}
++#endif
++
++#if PAN_ARCH >= 6
++/* The tiler heap a batch's tiler descriptor points at, chosen once per
++ * batch: the device's, or with JobOverlap every other batch the second. */
++static struct panfrost_bo *
++jm_tiler_heap(struct panfrost_batch *batch)
++{
++   struct panfrost_device *dev = pan_device(batch->ctx->base.screen);
++
++   if (batch->jm.tiler_heap)
++      return batch->jm.tiler_heap;
++   batch->jm.tiler_heap = dev->tiler_heap;
++#ifdef _WIN32
++   if (jm_overlap_on()) {
++      pthread_mutex_lock(&dev->submit_lock);
++      if (!dev->tiler_heap_alt)
++         dev->tiler_heap_alt = panfrost_bo_create(
++            dev, panfrost_bo_size(dev->tiler_heap),
++            PAN_BO_INVISIBLE | PAN_BO_GROWABLE, "Tiler heap (JobOverlap)");
++      if (dev->tiler_heap_alt && (dev->tiler_heap_turn++ & 1))
++         batch->jm.tiler_heap = dev->tiler_heap_alt;
++      pthread_mutex_unlock(&dev->submit_lock);
++   }
++#endif
++   return batch->jm.tiler_heap;
++}
++#endif
++
+ int
+ GENX(jm_init_batch)(struct panfrost_batch *batch)
+ {
+@@ -143,7 +223,8 @@ jm_submit_jc(struct panfrost_batch *batch, uint64_t first_job_desc,
+     */
+    if (batch->jm.jobs.vtc_jc.first_tiler)
+       bo_handles[submit.bo_handle_count++] =
+-         panfrost_bo_handle(dev->tiler_heap);
++         panfrost_bo_handle(batch->jm.tiler_heap ? batch->jm.tiler_heap
++                                                 : dev->tiler_heap);
+ 
+    /* Always used on Bifrost, occassionally used on Midgard */
+    bo_handles[submit.bo_handle_count++] =
+@@ -182,6 +263,81 @@ jm_submit_jc(struct panfrost_batch *batch, uint64_t first_job_desc,
+    return 0;
+ }
+ 
++#ifdef _WIN32
++static bool
++jm_overlap_refuse(struct panfrost_device *dev, unsigned why)
++{
++   dev->jm_ovl.refused[why]++;
++   return false;
++}
++
++static pan_bo_access
++jm_overlap_stages(pan_bo_access a)
++{
++   if (a && !(a & (PAN_BO_ACCESS_VERTEX_TILER | PAN_BO_ACCESS_FRAGMENT)))
++      a |= PAN_BO_ACCESS_VERTEX_TILER | PAN_BO_ACCESS_FRAGMENT;
++   return a;
++}
++
++/* May this batch's vertex/tiler chain run beside the fragment chain this
++ * device submitted last? Under submit_lock, before the batch's submits. */
++static bool
++jm_overlap_safe(struct panfrost_batch *batch)
++{
++   struct panfrost_device *dev = pan_device(batch->ctx->base.screen);
++   const pan_bo_access *mine = util_dynarray_begin(&batch->bos);
++   unsigned n = util_dynarray_num_elements(&batch->bos, pan_bo_access);
++   const pan_bo_access *prev = util_dynarray_begin(&dev->jm_ovl.access);
++   unsigned np = util_dynarray_num_elements(&dev->jm_ovl.access, pan_bo_access);
++
++   if (!dev->jm_ovl.valid)
++      return jm_overlap_refuse(dev, 0);
++   if (batch->ctx->in_sync_fd >= 0)
++      return jm_overlap_refuse(dev, 1);
++   if (batch->jm.jobs.vtc_jc.first_tiler && dev->jm_ovl.heap &&
++       (batch->jm.tiler_heap ? batch->jm.tiler_heap : dev->tiler_heap) ==
++          dev->jm_ovl.heap)
++      return jm_overlap_refuse(dev, 2);
++   for (unsigned i = 0; i < n && i < np; i++) {
++      pan_bo_access m = jm_overlap_stages(mine[i]);
++      pan_bo_access p = jm_overlap_stages(prev[i]);
++
++      if (!(m & PAN_BO_ACCESS_VERTEX_TILER) || !(p & PAN_BO_ACCESS_FRAGMENT))
++         continue;
++      /* The flags do not say which stage wrote: a write is taken to be
++       * the vertex/tiler stage's here and the fragment stage's there,
++       * which can only refuse more often. */
++      if ((m & PAN_BO_ACCESS_WRITE) || (p & PAN_BO_ACCESS_WRITE))
++         return jm_overlap_refuse(dev, 3);
++   }
++   return true;
++}
++
++/* After the batch's submits: what the next batch is compared against. */
++static void
++jm_overlap_record(struct panfrost_batch *batch, bool has_frag, bool has_tiler)
++{
++   struct panfrost_device *dev = pan_device(batch->ctx->base.screen);
++   unsigned n = util_dynarray_num_elements(&batch->bos, pan_bo_access);
++
++   dev->jm_ovl.valid = false;
++   if (!has_frag || batch->ctx->is_noop)
++      return;
++   util_dynarray_clear(&dev->jm_ovl.access);
++   if (n) {
++      pan_bo_access *dst =
++         util_dynarray_grow(&dev->jm_ovl.access, pan_bo_access, n);
++      if (!dst)
++         return;
++      memcpy(dst, util_dynarray_begin(&batch->bos), n * sizeof(*dst));
++   }
++   dev->jm_ovl.heap = has_tiler ? (batch->jm.tiler_heap ? batch->jm.tiler_heap
++                                                        : dev->tiler_heap)
++                                : NULL;
++   dev->jm_ovl.valid = true;
++}
++#endif
++
+ /* Submit both vertex/tiler and fragment jobs for a batch, possibly with an
+  * outsync corresponding to the later of the two (since there will be an
+  * implicit dep between them) */
+@@ -201,16 +357,38 @@ GENX(jm_submit_batch)(struct panfrost_batch *batch)
+ 
+    unsigned reqs =
+       batch->need_job_req_cycle_count ? PANFROST_JD_REQ_CYCLE_COUNT : 0;
++#ifdef _WIN32
++   /* JobOverlap: the record of the last fragment chain is the device's,
++    * so every batch takes the lock while it is on. */
++   bool overlap = jm_overlap_on();
++#else
++   const bool overlap = false;
++#endif
++   bool locked = has_tiler || overlap;
+ 
+    /* Take the submit lock to make sure no tiler jobs from other context
+     * are inserted between our tiler and fragment jobs, failing to do that
+     * might result in tiler heap corruption.
+     */
+-   if (has_tiler)
++   if (locked)
+       pthread_mutex_lock(&dev->submit_lock);
+ 
+    if (has_draws) {
+-      ret = jm_submit_jc(batch, batch->jm.jobs.vtc_jc.first_job, reqs,
++      unsigned vt_reqs = reqs;
++#ifdef _WIN32
++      if (overlap && jm_overlap_safe(batch)) {
++         vt_reqs |= PAN_JD_REQ_MALIKM_OVERLAP;
++         dev->jm_ovl.marked++;
++         if (dev->jm_ovl.marked == 1 || (dev->jm_ovl.marked & 1023) == 0)
++            DebugPrintf("job overlap: %u vertex/tiler chains marked; not marked: no fragment"
++                        " chain before %u, a fence to wait on %u, the same tiler heap %u,"
++                        " a buffer both touch %u\n",
++                        dev->jm_ovl.marked, dev->jm_ovl.refused[0],
++                        dev->jm_ovl.refused[1], dev->jm_ovl.refused[2],
++                        dev->jm_ovl.refused[3]);
++      }
++#endif
++      ret = jm_submit_jc(batch, batch->jm.jobs.vtc_jc.first_job, vt_reqs,
+                          has_frag ? 0 : out_sync);
+ 
+       if (ret)
+@@ -225,7 +403,15 @@ GENX(jm_submit_batch)(struct panfrost_batch *batch)
+    }
+ 
+ done:
+-   if (has_tiler)
++#ifdef _WIN32
++   if (overlap) {
++      if (ret)
++         dev->jm_ovl.valid = false;
++      else
++         jm_overlap_record(batch, has_frag, has_tiler);
++   }
++#endif
++   if (locked)
+       pthread_mutex_unlock(&dev->submit_lock);
+ 
+    return ret;
+@@ -419,12 +605,13 @@ jm_emit_tiler_desc(struct panfrost_batch *batch)
+       return tiler_desc;
+ 
+    struct pan_ptr t = pan_pool_alloc_desc(&batch->pool.base, TILER_HEAP);
++   struct panfrost_bo *heap_bo = jm_tiler_heap(batch);
+ 
+    pan_cast_and_pack(t.cpu, TILER_HEAP, heap) {
+-      heap.size = panfrost_bo_size(dev->tiler_heap);
+-      heap.base = dev->tiler_heap->ptr.gpu;
+-      heap.bottom = dev->tiler_heap->ptr.gpu;
+-      heap.top = dev->tiler_heap->ptr.gpu + panfrost_bo_size(dev->tiler_heap);
++      heap.size = panfrost_bo_size(heap_bo);
++      heap.base = heap_bo->ptr.gpu;
++      heap.bottom = heap_bo->ptr.gpu;
++      heap.top = heap_bo->ptr.gpu + panfrost_bo_size(heap_bo);
+    }
+ 
+    uint64_t heap = t.gpu;
+@@ -436,7 +623,7 @@ jm_emit_tiler_desc(struct panfrost_batch *batch)
+       /* On JM, we don't care of passing the tile_size as it only matters for v12+ */
+       tiler.hierarchy_mask = GENX(pan_select_tiler_hierarchy_mask)(
+          batch->key.width, batch->key.height, dev->tiler_features.max_levels, 0,
+-         panfrost_bo_size(dev->tiler_heap));
++         panfrost_bo_size(heap_bo));
+ 
+       tiler.fb_width = batch->key.width;
+       tiler.fb_height = batch->key.height;
+diff --git a/src/gallium/drivers/panfrost/pan_jm.h b/src/gallium/drivers/panfrost/pan_jm.h
+index 46b833a..68d37ce 100644
+--- a/src/gallium/drivers/panfrost/pan_jm.h
++++ b/src/gallium/drivers/panfrost/pan_jm.h
+@@ -21,6 +21,10 @@ struct panfrost_jm_batch {
+       /* Fragment job, only one per batch. */
+       uint64_t frag;
+    } jobs;
++
++   /* The tiler heap the batch's tiler descriptor points at; NULL until
++    * there is one (then it is the device's). */
++   struct panfrost_bo *tiler_heap;
+ };
+ 
+ #if defined(PAN_ARCH) && PAN_ARCH < 10
+diff --git a/src/util/mali_count.h b/src/util/mali_count.h
+index 4a33bf1..ba3ac0e 100644
+--- a/src/util/mali_count.h
++++ b/src/util/mali_count.h
+@@ -45,6 +45,7 @@ enum mali_count_kind {
+ #define MALI_COUNT_FLAG_READBACK_1 0x2u
+ #define MALI_COUNT_FLAG_MERGE_SUBMIT 0x4u
+ #define MALI_COUNT_FLAG_COPY_BATCH 0x8u  /* UmdCopyBatch: GPU copies inside the open batches */
++#define MALI_COUNT_FLAG_JOB_OVERLAP 0x10u /* JobOverlap: mark vertex/tiler chains (pan_jm.c) */
+ #define MALI_COUNT_FLAG_VALID      0x80000000u
+ 
+ struct mali_count {

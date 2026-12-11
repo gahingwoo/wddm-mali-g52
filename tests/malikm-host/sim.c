@@ -5,6 +5,13 @@
  * as the hardware would (and faults where it would), and a job manager that
  * runs WRITE_VALUE jobs, and fragment jobs of a given number of tiles that
  * can be soft-stopped part way and resumed from JS_TAIL. Physical addresses are host addresses.
+ *
+ * For maliwddm's JobOverlap: slots run at once (a fragment job held by the
+ * tile budget stays active while a chain starts on slot 1); a "tiler" job
+ * writes a token into its tiler heap, and a fragment job that names a heap
+ * checks at every tile that the token is still its own. The L2 flushes of
+ * JS_CONFIG are counted, GPU_LATEST_FLUSH_ID counts them, and flush
+ * reduction skips a start flush as the hardware does.
  */
 #include <stdio.h>
 #include <unistd.h>
@@ -19,6 +26,8 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static ULONG job_raw, mmu_raw, gpu_raw;
 static int as_locked;
 ULONG sim_tile_budget;
+static ULONG flush_id;          /* GPU_LATEST_FLUSH_ID */
+static int cpu_dirty;           /* CPU writes no flush has passed yet */
 
 /* A slot's chain while it is on the "GPU". A chain runs synchronously when
  * it is started, except a fragment job given more tiles than sim_tile_budget:
@@ -40,6 +49,8 @@ void sim_reset(void)
     job_raw = mmu_raw = gpu_raw = 0;
     memset(slot_state, 0, sizeof(slot_state));
     sim_tile_budget = 0;
+    flush_id = 0;
+    cpu_dirty = 0;
     R(GPU_ID) = 0x74021000;
     R(GPU_L2_FEATURES) = 0x07120206;
     R(GPU_CORE_FEATURES) = 0x2;
@@ -88,9 +99,27 @@ static void mmu_fault(ULONG64 va)
 }
 
 
+void sim_cpu_wrote(void)
+{
+    pthread_mutex_lock(&lock);
+    cpu_dirty = 1;
+    pthread_mutex_unlock(&lock);
+}
+
+/* A clean and invalidate of the L2: what the CPU wrote is visible now. */
+static void l2_flush(void)
+{
+    flush_id++;
+    cpu_dirty = 0;
+}
+
 static void finish(unsigned slot, ULONG status, int error)
 {
     ULONG base = JS_SLOT(slot);
+    if (slot_state[slot].active && status == JS_STATUS_DONE) {
+        l2_flush();                            /* JS_CONFIG_END_FLUSH_CLEAN_INVALIDATE */
+        sim.end_flushes++;
+    }
     slot_state[slot].active = 0;
     R(base + JS_STATUS) = status;
     job_raw |= error ? 1u << (16 + slot) : 1u << slot;
@@ -127,6 +156,17 @@ static int run_chain(unsigned slot, ULONG budget)
                 usleep(sim_delay_us);
             *dst = h[12];
             sim.writes++;
+        } else if (type == 4) {                /* TILER, as the simulator has it */
+            /* Words 8-9: the tiler heap; word 10: the token it writes there
+             * (the polygon lists of its batch). */
+            ULONG64 heap = ((ULONG64)h[9] << 32) | h[8];
+            ULONG *dst = sim_translate(heap, 1, NULL);
+            if (!dst) {
+                mmu_fault(heap);
+                return -1;
+            }
+            *dst = h[10];
+            sim.writes++;
         } else if (type == 9) {                /* FRAGMENT, as the simulator has it */
             /* Words 8-9: a ULONG per tile, each tile adds 1 to its own;
              * word 10: tiles. A stopped job continues from its first
@@ -136,7 +176,19 @@ static int run_chain(unsigned slot, ULONG budget)
             ULONG t = slot_state[slot].tile;
             if (h[0] == JS_STATUS_STOPPED && t == 0)
                 t = h[1];
+            /* Words 11-12: a tiler heap (0: none), word 13: the token its
+             * batch's tiler job wrote; every tile reads the heap. */
+            ULONG64 heap = ((ULONG64)h[12] << 32) | h[11];
             for (; t < tiles; t++) {
+                if (heap) {
+                    ULONG *hp = sim_translate(heap, 0, NULL);
+                    if (!hp) {
+                        mmu_fault(heap);
+                        return -1;
+                    }
+                    if (*hp != h[13])
+                        sim.heap_corrupt++;
+                }
                 if (budget && used == budget) {
                     slot_state[slot].jc = jc;
                     slot_state[slot].tile = t;
@@ -184,11 +236,28 @@ static void start_slot(unsigned slot)
         sim.started_while_locked++;
     if (slot_state[slot].active)
         sim.started_while_active++;            /* this driver never queues a second chain */
+    /* The start flush: skipped with flush reduction when a flush happened
+     * since the ID the driver passed was read. */
+    if ((cfg & (1u << 14)) && R(base + JS_FLUSH_ID_NEXT) != flush_id) {
+        sim.start_flushes_skipped++;
+        if (cpu_dirty)
+            sim.stale_starts++;
+    } else {
+        l2_flush();
+        sim.start_flushes++;
+    }
     slot_state[slot].active = 1;
     slot_state[slot].jc = jc;
     slot_state[slot].tile = 0;
     slot_state[slot].flag = (cfg & JS_CONFIG_JOB_CHAIN_FLAG) != 0;
     R(base + JS_STATUS) = JS_STATUS_ACTIVE;
+    {
+        unsigned n = 0;
+        for (unsigned i = 0; i < 3; i++)
+            n += slot_state[i].active;
+        if (n > sim.max_active)
+            sim.max_active = n;
+    }
     run(slot, sim_tile_budget);
 }
 
@@ -244,6 +313,7 @@ ULONG READ_REGISTER_ULONG(volatile ULONG *p)
     case MMU_INT_RAWSTAT: v = mmu_raw; break;
     case MMU_INT_STAT:    v = mmu_raw & R(MMU_INT_MASK); break;
     case AS0 + AS_STATUS: v = 0; break;
+    case GPU_LATEST_FLUSH_ID: v = flush_id; break;
     case JOB_INT_JS_STATE:
         v = 0;
         for (unsigned i = 0; i < 3; i++)

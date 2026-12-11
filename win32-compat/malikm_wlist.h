@@ -55,6 +55,7 @@ struct wchain {
    unsigned slot;               /* 0 fragment, 1 vertex/tiler/compute */
    const uint32_t *bos;
    uint32_t n;
+   unsigned overlap;            /* Panfrost marked it (MALIKM_JD_REQ_OVERLAP): JobOverlap */
 };
 
 #define WLIST_SHARED 4

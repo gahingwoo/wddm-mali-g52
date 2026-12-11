@@ -32,6 +32,7 @@
 #define GPU_CMD                 0x030
 #define GPU_STATUS              0x034
 #define GPU_FAULT_STATUS        0x03C
+#define GPU_LATEST_FLUSH_ID     0x038
 #define GPU_FAULT_ADDRESS_LO    0x040
 #define GPU_AFBC_FEATURES       0x04C
 #define GPU_THREAD_MAX_THREADS  0x0A0
@@ -87,6 +88,7 @@
 #define JS_AFFINITY_NEXT_HI     0x54
 #define JS_CONFIG_NEXT          0x58
 #define JS_COMMAND_NEXT         0x60
+#define JS_FLUSH_ID_NEXT        0x70
 #define JS_COMMAND_NOP          0x00
 #define JS_COMMAND_START        0x01
 #define JS_COMMAND_SOFT_STOP    0x02
@@ -108,6 +110,10 @@
 #define JS_CONFIG_START_FLUSH_CLEAN_INVALIDATE (3u << 8)
 #define JS_CONFIG_JOB_CHAIN_FLAG (1u << 11)
 #define JS_CONFIG_END_FLUSH_CLEAN_INVALIDATE (3u << 12)
+/* Skip the start flush when the GPU has flushed its caches since the
+ * flush ID in JS_FLUSH_ID_NEXT was read (HW_FEATURE_FLUSH_REDUCTION,
+ * every Bifrost; Linux panfrost_job_hw_submit sets it). */
+#define JS_CONFIG_ENABLE_FLUSH_REDUCTION (1u << 14)
 #define JS_CONFIG_THREAD_PRI(n) ((n) << 16)
 
 #define MMU_INT_RAWSTAT         0x2000
@@ -207,6 +213,11 @@ void MkMmuUnmapPages(MK_GPU *Gpu, ULONG64 Va, ULONG Pages);
 /* Jobs: start a chain on a slot without waiting; collect its done (bit
  * slot) and error (bit 16 + slot) status, from the ISR or the raw register. */
 void MkJobStart(MK_GPU *Gpu, ULONG Slot, ULONG64 Jc, BOOLEAN ChainFlag);
+/* The same, with flush reduction: FlushId is what MkLatestFlushId said
+ * when the chain's commands were complete in memory (its submission). The
+ * start flush then happens only if the caches have not been flushed since. */
+void MkJobStartEx(MK_GPU *Gpu, ULONG Slot, ULONG64 Jc, BOOLEAN ChainFlag, BOOLEAN FlushReduce, ULONG FlushId);
+ULONG MkLatestFlushId(MK_GPU *Gpu);
 ULONG MkJobTakeStatus(MK_GPU *Gpu, ULONG Slot);
 ULONG MkJobSlotStatus(MK_GPU *Gpu, ULONG Slot);
 ULONG MkJobRawStat(MK_GPU *Gpu);       /* JOB_INT_RAWSTAT, not acknowledged */

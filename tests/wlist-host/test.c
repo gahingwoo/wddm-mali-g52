@@ -155,8 +155,8 @@ static void test_lists(void)
         unsigned cached_pct = rnd(4) * 20;
         fill_table(a, CAP, live, cached_pct);
         struct wchain c[2] = {
-            {0x1000, 1, na, pick_named(a, CAP, na, rnd(64), 1)},
-            {0x2000, 0, nb, pick_named(a, CAP, nb, rnd(64), 1)},
+            {0x1000, 1, na, pick_named(a, CAP, na, rnd(64), 1), 0},
+            {0x2000, 0, nb, pick_named(a, CAP, nb, rnd(64), 1), 0},
         };
         unsigned chains = 1 + rnd(2);
         uint32_t size = rnd(8) == 0 ? 1 + rnd(48) : SIZE;   /* sometimes a tiny list */
@@ -341,7 +341,7 @@ static void test_sim(int skip)
                 if (s[k].alive && !s[k].in_cache)
                     touch[nt++] = k;
             }
-            struct wchain c = {0x1000, 1, named, nn};
+            struct wchain c = {0x1000, 1, named, nn, 0};
             struct wlist_result r;
             int n = wlist_build(t, SCAP, &c, 1, ++mark, skip, 1, list, SSIZE, &r);
             CHECK(n >= 0, "sim: build failed %d", n);
@@ -423,7 +423,7 @@ static void bench(void)
             if (t[k].h && !t[k].cached)
                 nb[n2++] = k + 1;
         }
-        struct wchain c[2] = {{1, 1, na, n1}, {2, 0, nb, n2}};
+        struct wchain c[2] = {{1, 1, na, n1, 0}, {2, 0, nb, n2, 0}};
         struct wlist_result r;
         uint32_t named;
         int n_old = 0, n_off = 0, n_on = 0;

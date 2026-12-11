@@ -51,15 +51,17 @@ user's session while a script drags an Explorer window in a circle.
   it does not copy contents.
 - Primaries are linear (no AFBC, no tiling). The memory segment is
   `CacheCoherent = FALSE`, so user-mode views are write-combined and CPU
-  reads of them are slow.
+  reads of them are slow. Other render targets and textures are already
+  AFBC (see "AFBC" below).
 - The vsync is a timer, not the VOP2's interrupt: a high-resolution timer
   at the committed mode's own period (`vsync_calc.h`; `VsyncTimer` 0 gives
   the old 16 ms timer). A flip is reported at the next tick. The timer
   keeps the rate, not the phase: nothing ties it to the VOP2's real
   vertical blank.
-- One job chain runs at a time on the whole machine. Each render lists
-  every live buffer of the device (up to 256) except those in Panfrost's
-  BO cache, and the KMD patches each. See "The submit path".
+- One job chain runs at a time on the whole machine, unless `JobOverlap`
+  is on (see "Two job slots at once"). Each render lists every live
+  buffer of the device (up to 256) except those in Panfrost's BO cache,
+  and the KMD patches each. See "The submit path".
 - A window's own blt model present (not DWM's, not a flip model swap
   chain's): see "A window's blt present" below.
 - `CopySubresourceRegion` and `CopyResource` between textures run on the
@@ -159,7 +161,7 @@ Panfrost marks it `PANFROST_MADV_DONTNEED` when it goes in and
 it, and the job that last used it listed it.
 
 - `UmdSkipCachedBos` (default 1): cached BOs are left out of the list.
-  The flag is 0x10 in `m5test perf`'s switches.
+  The flag is 0x20 in `m5test perf`'s switches.
 - `PatchList` (default 1): 0 writes no patch locations at WDDM 2.x, for
   an A/B run of what they cost. At 1.3 they stay: VidMm pages in from
   them.
@@ -422,6 +424,85 @@ fence of the packet aborted mid-execution.
 reset adds nothing. A low "% busy" after a TDR therefore means chains
 really ran that little.
 
+## Two job slots at once
+
+`JobOverlap` and `JobFlushReduce`, both off by default and not yet run on
+a board. Code: `overlap_calc.h` and `command.c` (`MaybeAhead`, `Kick`,
+`Reap`), mesa-patches/0095 (`pan_jm.c`), the shim's `MW_CMD_FLAG_OVERLAP`.
+
+Why: FurMark is GPU bound (88% busy), with fragment chains of 131 to
+262 ms and vertex/tiler chains of 33 to 65 ms run one after the other.
+The G52 can run a chain on slot 1 (vertex/tiler/compute) while slot 0
+(fragment) runs. Linux panfrost has a queue per slot, but within one
+process Mesa's jobs still serialise there: every submission lists the
+shared tiler heap and the sample-positions buffer, and the kernel treats
+every listed buffer as written. So overlapping one frame's vertex/tiler
+work with the previous frame's fragment work is what Arm's driver does,
+not what Linux Mesa does.
+
+How:
+
+- WDDM sees one 3D node, as before. Two engines (one per slot) would make
+  the fragment chain wait for its own vertex/tiler chain through
+  dxgkrnl's cross-node synchronisation, from the CPU; within one node the
+  driver may run what it likes as long as fences complete in order.
+- The KMD starts the first chain of the next submission on slot 1 only
+  while the head's last chain runs on slot 0, only if the next submission
+  comes from the same context and its first command carries
+  `MW_CMD_FLAG_OVERLAP`, and not while a preemption request or a clock
+  change waits. Submissions without chains (presents) in between are
+  looked past. At most two chains run; completions are notified in fence
+  order; when the head completes, the chain started ahead becomes the
+  running one.
+- Panfrost marks a vertex/tiler chain when the batch's tiler heap is not
+  the one the last fragment chain reads (with the setting every other
+  batch takes a second heap), no buffer is written by one and touched by
+  the other (its per-batch access flags), and no outside fence is waited
+  on.
+- A fault or timeout in either chain resets the GPU; both submissions
+  lose the rest of their chains, as one does today. Preemption at
+  `TimeSlice` 0 is answered once both slots are idle. With `TimeSlice` set
+  the setting is ignored.
+- `JobFlushReduce`: each submission records `GPU_LATEST_FLUSH_ID`; its
+  chains skip the start flush if the caches were flushed since. With
+  overlap this keeps a chain starting on slot 1 from flushing the L2
+  under the running fragment chain.
+
+Expected: the vertex/tiler time can hide behind the fragment chain only
+as far as the shader cores have room, since both run on the same cores.
+The upper bound for FurMark is about 20%; a few percent is likely.
+`m5test perf` then shows `two slots:` with the time both slots ran and
+why chains did not start ahead. "GPU busy" in Task Manager is the time
+any chain ran.
+
+Risks: a wrong mark gives corrupted geometry (a tile reading another
+batch's polygon lists) or a GPU fault and TDR. If a run shows either,
+set `JobOverlap` 0 and record which program.
+
+Board measurement (TaishanPi 3M, 702 MHz, fan on):
+
+1. Baseline: `JobOverlap` and `JobFlushReduce` deleted, restart. FurMark
+   1024x640 windowed, 60 s, three runs; during each, after 10 s,
+   `m5test perf 10` and `m5test prof 10`.
+2. `JobFlushReduce` 1, restart, the same three runs.
+3. `JobOverlap` 1 too, restart, the same three runs. `two slots:` must
+   show chains started ahead and both slots busy for part of the time.
+4. With both on: a 5-minute FurMark run, a window drag, `copytest.exe hw`
+   and Edge on a WebGL page. Look for TDRs (event 4101), `jobs failed`,
+   and wrong pixels.
+
+## AFBC
+
+Panfrost already makes render targets and textures AFBC (16x16, sparse,
+YTR, tiled headers by its own default `pan_afbc_tiled`) and checksums
+render targets, because the KMD reports `GPU_AFBC_FEATURES` 0
+(pandecode of the board's jobs shows AFBC render targets). Left linear:
+anything shared (`PIPE_BIND_SHARED`, so primaries, swap-chain buffers DWM
+opens and shared surfaces), Direct3D `DYNAMIC` resources
+(`PIPE_USAGE_STREAM`), SNORM, multisampled, small (16x16 or less) and
+video surfaces. Scan-out of AFBC primaries would need the VOP2's AFBC
+decoder and is separate work.
+
 ## Tools
 
 All from `m5test.exe` (artifact `m3test-arm64`) unless noted. None of
@@ -541,8 +622,7 @@ After a TDR:
   cache on Windows (the 40 to 50 ms compiles at process start), CPU-cached
   staging buffers with explicit cache maintenance, skipping a redundant
   start-of-chain cache flush.
-- Not done on purpose: running a vertex/tiler chain beside a fragment
-  chain (Panfrost shares one tiler heap between batches); the PVTPLL path
+- Not done on purpose: the PVTPLL path
   (this TF-A ignores the OTP correction, and Windows has no SCMI client);
   raising `vdd_gpu_s0` above 775 mV for 800 to 950 MHz (can damage the
   chip; if ever done: never above 850 mV nor 950 MHz, 6.25 mV steps read

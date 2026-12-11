@@ -57,6 +57,11 @@ typedef signed __int64   mk_s64;
 #define MALIKM_NR_SYNCOBJ_RESET         0xC4
 #define MALIKM_NR_SYNCOBJ_SIGNAL        0xC5
 #define MALIKM_NR_PANFROST_SUBMIT       0x40
+/* A bit of drm_panfrost_submit.requirements that Linux does not define:
+ * Panfrost (mesa-patches/0095) sets it on a vertex/tiler chain that may
+ * run beside the fragment chain submitted before it; the shim turns it
+ * into MW_CMD_FLAG_OVERLAP (maliwddm_abi.h). */
+#define MALIKM_JD_REQ_OVERLAP           (1u << 30)
 #define MALIKM_NR_PANFROST_WAIT_BO      0x41
 #define MALIKM_NR_PANFROST_CREATE_BO    0x42
 #define MALIKM_NR_PANFROST_MMAP_BO      0x43

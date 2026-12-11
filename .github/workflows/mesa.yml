@@ -398,6 +398,34 @@ jobs:
             if (-not (Select-String -Path "copy$cb.out" -Pattern '^done' -Quiet)) { throw "copytest.exe with D3D10UMD_COPYBATCH=$cb did not finish" }
           }
 
+          # JobOverlap (mesa-patches/0095): with D3D10UMD_JOBOVERLAP=1 Panfrost
+          # takes a second tiler heap for every other batch and marks the
+          # vertex/tiler chains that may run beside the fragment chain before
+          # them; the emulated driver logs each mark. Nothing runs the jobs,
+          # so this checks that marks are made, only on vertex/tiler chains,
+          # that the programs still finish, and that without the switch
+          # (every run above) nothing is marked.
+          $env:D3D10UMD_JOBOVERLAP = '1'
+          $or = @{}
+          $or['ovcopy'] = Run-Triangle 'ovcopy' 'copytest.exe' 'nocheck'
+          $or['ovpresent'] = Run-Triangle 'ovpresent' 'present.exe'
+          $or['ovtri'] = Run-Triangle 'ovtri'
+          Remove-Item Env:D3D10UMD_JOBOVERLAP
+          foreach ($t in 'ovcopy', 'ovpresent', 'ovtri') {
+            Get-Content "$t.err" -ErrorAction SilentlyContinue | Select-String 'overlap|job overlap' | Select-Object -First 6
+            if (Test-Path "$t-crash.txt") { Get-Content "$t-crash.txt" | Select-String -NotMatch 'NatVis|ModLoad' | Select-Object -Last 60 }
+            if (Test-Path "$t-hang.txt") { Get-Content "$t-hang.txt" | Select-String -NotMatch 'NatVis|ModLoad' | Select-Object -Last 150 }
+          }
+          if ($or['ovcopy'] -ne 0) { throw "copytest.exe with D3D10UMD_JOBOVERLAP=1 failed ($($or['ovcopy']))" }
+          if (-not (Select-String -Path 'ovcopy.out' -Pattern '^done' -Quiet)) { throw 'copytest.exe with D3D10UMD_JOBOVERLAP=1 did not finish' }
+          if ($or['ovpresent'] -ne 0) { throw "present.exe with D3D10UMD_JOBOVERLAP=1 failed ($($or['ovpresent']))" }
+          if ($or['ovtri'] -ne 0 -and $or['ovtri'] -ne 2) { throw "triangle.exe with D3D10UMD_JOBOVERLAP=1 died ($($or['ovtri']))" }
+          $marked = @(Select-String -Path 'ovcopy.err', 'ovpresent.err', 'ovtri.err' -Pattern 'overlap-marked vertex/tiler chain' -ErrorAction SilentlyContinue).Count
+          Write-Host "JobOverlap: $marked overlap-marked vertex/tiler chain lines"
+          if ($marked -lt 1) { throw 'D3D10UMD_JOBOVERLAP=1 marked no vertex/tiler chain' }
+          if (Select-String -Path 'ovcopy.err', 'ovpresent.err', 'ovtri.err' -Pattern 'overlap mark on a fragment chain' -Quiet) { throw 'an overlap mark on a fragment chain' }
+          if (Select-String -Path 'fake.err', 'present.err', 'copy0.err', 'copy1.err', 'gsso.err', 'nolayout.err' -Pattern 'overlap-marked' -Quiet -ErrorAction SilentlyContinue) { throw 'a chain was marked without D3D10UMD_JOBOVERLAP' }
+
           $all = (Get-Content fake.out, fake.err -ErrorAction SilentlyContinue) -join "`n"
           if ($nl -eq 'hang') { throw 'triangle.exe nolayout hung' }
           if ($nl -ne 0 -and $nl -ne 2) { throw "triangle.exe nolayout died ($nl): a draw without an input layout" }

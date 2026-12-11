@@ -35,6 +35,7 @@
 #include "maliwddm.h"
 #include "wddm2.h"
 #include "vsync_calc.h"
+#include "overlap_calc.h"
 
 #define MW_DMA_MAGIC            0x4D57444Du /* 'MWDM' in the private data */
 #define MW_DMA_BUFFER_SIZE      (16 * 1024)
@@ -80,6 +81,14 @@ void MwCommandSettings(MW_ADAPTER *A)
      * never move; at 1.3 they are always written, since VidMm pages in
      * from them there. Not yet measured on a board. */
     A->PatchEvery = MwWddmVersion < DXGKDDI_WDDMv2 || MwSetting(A, L"PatchList", 1) != 0;
+    /* JobOverlap (default 0): a marked vertex/tiler chain of the next
+     * submission may run on slot 1 beside the head's last fragment chain
+     * (overlap_calc.h). Not with TimeSlice. JobFlushReduce (default 0):
+     * a chain skips its start cache flush when the caches have been
+     * flushed since its submission, as Linux does on Bifrost. Neither
+     * has run on a board. */
+    A->Overlap = MwSetting(A, L"JobOverlap", 0) == 1 && A->Slice == 0;
+    A->FlushReduce = MwSetting(A, L"JobFlushReduce", 0) == 1;
     A->SliceRead = TRUE;
 }
 
@@ -107,15 +116,15 @@ static void Sample(const MW_ADAPTER *A, ULONG64 D, ULONG64 *Count, ULONG64 *Sum,
     Hist[Bucket(A, D)]++;
 }
 
-/* The running chain has been collected: Flags are MW_PERF_JOB_* and the
- * slot's status. Interrupt level, before the queue moves on. */
-static void JobEnded(MW_ADAPTER *A, ULONG Flags, BOOLEAN ByPoll)
+/* A chain has been collected: Flags are MW_PERF_JOB_* and the slot's
+ * status; S its submission, Start when it started. Interrupt level. */
+static void ChainEnded(MW_ADAPTER *A, ULONG Slot, ULONG64 Start, const MW_SUBMISSION *s, ULONG Flags,
+                       BOOLEAN ByPoll)
 {
-    ULONG64 now = MwTick(), d = now - A->JobStartTick;
-    const MW_SUBMISSION *s = &A->Queue[A->QHead];
+    ULONG64 now = MwTick(), d = now - Start;
 
     A->LastChainEndTick = now;
-    ULONG slot = A->RunningSlot & 1;
+    ULONG slot = Slot & 1;
     MW_PERF_JOB *r = &A->Ring[A->RingNext % MW_PERF_RING];
 
     A->SlotJobs[slot]++;
@@ -127,14 +136,44 @@ static void JobEnded(MW_ADAPTER *A, ULONG Flags, BOOLEAN ByPoll)
     r->SlotFlags = (slot << 16) | Flags | (ByPoll ? MW_PERF_JOB_BY_POLL : 0) |
                    (s->Next > 1 ? MW_PERF_JOB_SECOND : 0);
     r->SubmitTick = s->SubmitTick;
-    r->StartTick = A->JobStartTick;
+    r->StartTick = Start;
     r->EndTick = now;
     A->RingNext++;
-    A->LastJobEndTick = now;
     if (ByPoll)
         A->ReapPoll++;
     else
         A->ReapIsr++;
+}
+
+/* The head's running chain has been collected, before the queue moves on. */
+static void JobEnded(MW_ADAPTER *A, ULONG Flags, BOOLEAN ByPoll)
+{
+    ChainEnded(A, A->RunningSlot, A->JobStartTick, &A->Queue[A->QHead], Flags, ByPoll);
+    A->LastJobEndTick = A->LastChainEndTick;
+}
+
+/* GPU time: at least one chain on it (BusyTicks), and two (OverlapTicks,
+ * added by the callers). Call after every change of Running or AheadOn. */
+static void BusyUpdate(MW_ADAPTER *A)
+{
+    BOOLEAN busy = A->Running || A->AheadOn;
+
+    if (busy && A->BusySince == 0) {
+        A->BusySince = MwTick();
+    } else if (!busy && A->BusySince != 0) {
+        A->BusyTicks += MwTick() - A->BusySince;
+        A->BusySince = 0;
+    }
+}
+
+/* The head's chain stopped running while the chain ahead still runs: the
+ * time both ran. */
+static void OverlapEnded(MW_ADAPTER *A)
+{
+    if (A->AheadOn && !A->AheadOverlapDone) {
+        A->OverlapTicks += MwTick() - A->AheadStartTick;
+        A->AheadOverlapDone = TRUE;
+    }
 }
 
 /* ---- devices and contexts ---- */
@@ -225,7 +264,7 @@ NTSTATUS APIENTRY MwRender(IN_CONST_HANDLE hContext, DXGKARG_RENDER *Arg)
     __try {
         for (ULONG i = 0; i < count; i++) {
             MW_COMMAND c = ((const MW_COMMAND *)Arg->pCommand)[i];
-            if (c.Type != MW_CMD_JOB || c.Slot > 1 || c.Jc == 0)
+            if ((c.Type & ~MW_CMD_FLAG_OVERLAP) != MW_CMD_JOB || c.Slot > 1 || c.Jc == 0)
                 return STATUS_INVALID_PARAMETER;
             priv->Commands[i] = c;
         }
@@ -925,6 +964,100 @@ static void FinishPreempt(MW_ADAPTER *A)
     A->NeedDpc = TRUE;
 }
 
+/* The first-chain bookkeeping of a submission (the wait statistics). */
+static void FirstChain(MW_ADAPTER *A, MW_SUBMISSION *s)
+{
+    if (s->Started)
+        return;
+    s->Started = TRUE;
+    if (s->SubmitTick != 0) {
+        A->WaitCount++;
+        MwTickAdd(&A->WaitTicks, &A->WaitMaxTicks, s->SubmitTick);
+        if (s->BehindOther) {
+            ULONG64 ignored = 0;
+            A->WaitOtherCount++;
+            MwTickAdd(&ignored, &A->WaitOtherMaxTicks, s->SubmitTick);
+        }
+    }
+}
+
+/* JobOverlap: with the head's last chain running on slot 0, start the
+ * first chain of the next submission on slot 1 if overlap_calc.h allows.
+ * Interrupt level; nothing here runs with the setting off. */
+static void MaybeAhead(MW_ADAPTER *A)
+{
+    MW_OVL_STATE st;
+    MW_OVL_SUB q[MW_OVL_SCAN + 1];
+    ULONG n = 0, idx;
+    unsigned pick, why;
+
+    if (!A->Overlap || !A->Running || A->AheadOn)
+        return;
+    for (; n < A->QCount && n <= MW_OVL_SCAN; n++) {
+        const MW_SUBMISSION *s = &A->Queue[(A->QHead + n) % MW_QUEUE_DEPTH];
+        q[n].Count = s->Count;
+        q[n].Next = s->Next;
+        q[n].FirstSlot = s->Count != 0 ? s->Commands[0].Slot : 0;
+        q[n].FirstMarked = s->Count != 0 && (s->Commands[0].Type & MW_CMD_FLAG_OVERLAP) != 0;
+        q[n].Resume = s->ResumeTail != 0;
+        q[n].Ctx = s->Ctx;
+    }
+    st.On = A->Overlap;
+    st.Slice = A->Slice;
+    st.GpuUp = A->GpuUp;
+    st.PreemptPending = A->PreemptPending;
+    st.ClkPending = A->ClkPending != 0;
+    st.Running = A->Running;
+    st.RunningSlot = A->RunningSlot;
+    st.AheadOn = A->AheadOn;
+    why = MwOverlapPick(&st, q, n, &pick);
+    if (why != MW_OVL_START) {
+        /* Once per fragment chain, and only the reasons that concern the
+         * submission behind it: the others change as work arrives. */
+        if (why < MW_OVL_REASONS && !A->AheadCounted) {
+            A->OverlapWhy[why]++;
+            A->AheadCounted = TRUE;
+        }
+        return;
+    }
+    idx = (A->QHead + pick) % MW_QUEUE_DEPTH;
+    {
+        MW_SUBMISSION *s = &A->Queue[idx];
+        const MW_COMMAND *c = &s->Commands[s->Next++];
+
+        FirstChain(A, s);
+        A->AheadIdx = idx;
+        A->AheadOn = TRUE;
+        A->AheadCounted = TRUE;
+        A->AheadOverlapDone = FALSE;
+        A->AheadFlag = (A->ChainFlag++ & 1) != 0;
+        A->AheadStart = KeQueryInterruptTime();
+        A->AheadStartTick = MwTick();
+        A->OverlapStarts++;
+        /* Slot 1 is idle: what it reported last is stale. The MMU status
+         * belongs to the chain on slot 0 and is left for its Reap. */
+        (void)MkJobTakeStatus(&A->Gpu, 1);
+        MkJobStartEx(&A->Gpu, 1, c->Jc, A->AheadFlag, A->FlushReduce, s->FlushId);
+    }
+}
+
+/* The submission whose chain was started ahead is the head now: that chain
+ * is the running one. */
+static void AheadPromote(MW_ADAPTER *A)
+{
+    MW_SUBMISSION *s = &A->Queue[A->QHead];
+
+    A->AheadOn = FALSE;
+    A->Running = TRUE;
+    A->RunningSlot = 1;
+    A->RunningCtx = s->Ctx;
+    A->RunningFlag = A->AheadFlag;
+    A->StopAsked = FALSE;
+    A->JobStart = A->AheadStart;
+    A->JobStartTick = A->AheadStartTick;
+    A->AheadCounted = FALSE;
+}
+
 /* Start the next job chain, completing every submission that has none left
  * and answering a preemption request when nothing is running. Called with
  * the queue owned (interrupt level). */
@@ -933,6 +1066,11 @@ static void Kick(MW_ADAPTER *A)
     while (!A->Running && A->QCount != 0) {
         MW_SUBMISSION *s = &A->Queue[A->QHead];
 
+        /* JobOverlap: its first chain is already on the GPU. */
+        if (A->AheadOn && A->AheadIdx == A->QHead) {
+            AheadPromote(A);
+            break;
+        }
         if (!A->GpuUp || s->Next >= s->Count) {
             if (s->Count != 0 && s->SubmitTick != 0)
                 Sample(A, MwTick() - s->SubmitTick, &A->FenceCount, &A->FenceTicks, &A->FenceMaxTicks,
@@ -955,18 +1093,7 @@ static void Kick(MW_ADAPTER *A)
         const MW_COMMAND *c = &s->Commands[s->Next++];
         ULONG64 jc = s->ResumeTail != 0 ? s->ResumeTail : c->Jc;
         s->ResumeTail = 0;
-        if (!s->Started) {
-            s->Started = TRUE;
-            if (s->SubmitTick != 0) {
-                A->WaitCount++;
-                MwTickAdd(&A->WaitTicks, &A->WaitMaxTicks, s->SubmitTick);
-                if (s->BehindOther) {
-                    ULONG64 ignored = 0;
-                    A->WaitOtherCount++;
-                    MwTickAdd(&ignored, &A->WaitOtherMaxTicks, s->SubmitTick);
-                }
-            }
-        }
+        FirstChain(A, s);
         A->RunningSlot = c->Slot;
         A->RunningCtx = s->Ctx;
         A->RunningFlag = (A->ChainFlag++ & 1) != 0;
@@ -979,10 +1106,16 @@ static void Kick(MW_ADAPTER *A)
             Sample(A, A->JobStartTick - A->LastJobEndTick, &A->GapCount, &A->GapTicks, &A->GapMaxTicks,
                    A->GapHist);
         A->LastJobEndTick = 0;
+        A->AheadCounted = FALSE;
         (void)MkJobTakeStatus(&A->Gpu, c->Slot);
         InterlockedExchange(&A->Gpu.MmuIrqStatus, 0);
-        MkJobStart(&A->Gpu, c->Slot, jc, A->RunningFlag);
+        if (A->FlushReduce)
+            MkJobStartEx(&A->Gpu, c->Slot, jc, A->RunningFlag, TRUE, s->FlushId);
+        else
+            MkJobStart(&A->Gpu, c->Slot, jc, A->RunningFlag);
     }
+    MaybeAhead(A);
+    BusyUpdate(A);
     /* TimeSlice 0 answers here only: the queue has drained, every DMA
      * buffer ran to its end and was notified complete, so the answer hands
      * nothing back and nothing is resubmitted (dxgkrnl submits nothing on
@@ -1022,17 +1155,20 @@ static void MaybeStop(MW_ADAPTER *A)
     A->SoftStops++;
 }
 
-/* Collect the running chain's outcome. TRUE if it finished, either way, or
- * stopped. */
-static BOOLEAN Reap(MW_ADAPTER *A, BOOLEAN CheckTimeout)
+#define MW_REAP_NONE    0       /* still running */
+#define MW_REAP_DONE    1       /* finished, or soft-stopped to be resumed */
+#define MW_REAP_FAILED  2       /* faulted or timed out: the GPU is to be reset */
+
+/* Collect the head's running chain. On a failure the rest of the head's
+ * submission is dropped (its later chains depend on it); the caller resets
+ * the GPU. */
+static ULONG ReapHead(MW_ADAPTER *A, BOOLEAN CheckTimeout)
 {
     MK_GPU *gpu = &A->Gpu;
     ULONG slot = A->RunningSlot;
     ULONG bits;
     BOOLEAN failed;
 
-    if (!A->Running)
-        return FALSE;
     bits = MkJobTakeStatus(gpu, slot);
     if (bits & (1u << (16 + slot)) || gpu->MmuIrqStatus != 0) {
         A->LastJsStatus = MkJobSlotStatus(gpu, slot);
@@ -1056,7 +1192,7 @@ static BOOLEAN Reap(MW_ADAPTER *A, BOOLEAN CheckTimeout)
                     A->StopsTaken++;
                     s->Next--;              /* this chain again, from its tail */
                     s->ResumeTail = tail;
-                    return TRUE;
+                    return MW_REAP_DONE;
                 }
             }
         }
@@ -1070,30 +1206,101 @@ static BOOLEAN Reap(MW_ADAPTER *A, BOOLEAN CheckTimeout)
         A->JobsTimedOut++;
         failed = TRUE;
     } else {
-        return FALSE;
+        return MW_REAP_NONE;
     }
 
+    OverlapEnded(A);
     JobEnded(A, failed ? MW_PERF_JOB_FAILED | (A->LastJsStatus & 0xFF) : JS_STATUS_DONE, CheckTimeout);
     A->Running = FALSE;
     A->StopAsked = FALSE;
     MwTickAdd(&A->JobTicks, &A->JobMaxTicks, A->JobStartTick);
     if (!failed) {
         A->JobsDone++;
-        return TRUE;
+        return MW_REAP_DONE;
     }
-    /* A fault leaves the address space stopped: start the GPU over, and
-     * drop the rest of this submission (its later chains depend on it). */
     A->JobsFailed++;
-    /* Above 600 MHz a fault may be the clock: back to 594 MHz first. */
-    MwGpuClkFallback(A);
-    A->LastFaultStatus = gpu->LastMmuFault;
-    A->LastFaultAddress = gpu->LastFaultAddress;
     A->Queue[A->QHead].Next = A->Queue[A->QHead].Count;
     A->Queue[A->QHead].ResumeTail = 0;
-    gpu->Resets++;
-    if (!MkGpuBringup(gpu))
-        A->GpuUp = FALSE;
-    return TRUE;
+    return MW_REAP_FAILED;
+}
+
+/* JobOverlap: the chain started ahead on slot 1 has ended. A failed one
+ * drops the rest of its submission, which completes in its turn. */
+static void AheadEnded(MW_ADAPTER *A, BOOLEAN Failed, BOOLEAN ByPoll)
+{
+    MW_SUBMISSION *s = &A->Queue[A->AheadIdx];
+
+    if (A->Running)
+        OverlapEnded(A);    /* the head's chain still ran: both until now */
+    ChainEnded(A, 1, A->AheadStartTick, s, Failed ? MW_PERF_JOB_FAILED | (A->LastJsStatus & 0xFF) : JS_STATUS_DONE,
+               ByPoll);
+    MwTickAdd(&A->JobTicks, &A->JobMaxTicks, A->AheadStartTick);
+    A->AheadOn = FALSE;
+    if (Failed) {
+        A->JobsFailed++;
+        s->Next = s->Count;
+        s->ResumeTail = 0;
+    } else {
+        A->JobsDone++;
+    }
+}
+
+static ULONG ReapAhead(MW_ADAPTER *A, BOOLEAN CheckTimeout)
+{
+    MK_GPU *gpu = &A->Gpu;
+    ULONG bits = MkJobTakeStatus(gpu, 1);
+    BOOLEAN failed;
+
+    if (bits & (1u << 17) || gpu->MmuIrqStatus != 0) {
+        A->LastJsStatus = MkJobSlotStatus(gpu, 1);
+        failed = TRUE;
+    } else if (bits & (1u << 1)) {
+        failed = FALSE;
+    } else if (CheckTimeout && (KeQueryInterruptTime() - A->AheadStart) / 10000 > MW_JOB_TIMEOUT_MS) {
+        A->LastJsStatus = MkJobSlotStatus(gpu, 1);
+        MkJobHardStop(gpu, 1);
+        A->JobsTimedOut++;
+        failed = TRUE;
+    } else {
+        return MW_REAP_NONE;
+    }
+    AheadEnded(A, failed, CheckTimeout);
+    return failed ? MW_REAP_FAILED : MW_REAP_DONE;
+}
+
+/* Collect what ended. TRUE if a chain finished, either way, or stopped. */
+static BOOLEAN Reap(MW_ADAPTER *A, BOOLEAN CheckTimeout)
+{
+    MK_GPU *gpu = &A->Gpu;
+    ULONG ahead = A->AheadOn ? ReapAhead(A, CheckTimeout) : MW_REAP_NONE;
+    ULONG head = A->Running ? ReapHead(A, CheckTimeout) : MW_REAP_NONE;
+
+    if (ahead == MW_REAP_FAILED || head == MW_REAP_FAILED) {
+        /* A fault leaves the address space stopped for both slots, and the
+         * reset below stops whatever still runs: that chain's submission
+         * loses the rest of its chains as well. */
+        if (A->AheadOn)
+            AheadEnded(A, TRUE, CheckTimeout);
+        if (A->Running) {
+            OverlapEnded(A);
+            JobEnded(A, MW_PERF_JOB_FAILED | JS_STATUS_TERMINATED, CheckTimeout);
+            A->Running = FALSE;
+            A->StopAsked = FALSE;
+            MwTickAdd(&A->JobTicks, &A->JobMaxTicks, A->JobStartTick);
+            A->JobsFailed++;
+            A->Queue[A->QHead].Next = A->Queue[A->QHead].Count;
+            A->Queue[A->QHead].ResumeTail = 0;
+        }
+        /* Above 600 MHz a fault may be the clock: back to 594 MHz first. */
+        MwGpuClkFallback(A);
+        A->LastFaultStatus = gpu->LastMmuFault;
+        A->LastFaultAddress = gpu->LastFaultAddress;
+        gpu->Resets++;
+        if (!MkGpuBringup(gpu))
+            A->GpuUp = FALSE;
+    }
+    BusyUpdate(A);
+    return ahead != MW_REAP_NONE || head != MW_REAP_NONE;
 }
 
 /* From the ISR, after MkIsr has collected the status. */
@@ -1134,6 +1341,9 @@ static BOOLEAN SyncSubmit(PVOID Context)
 
     *q = *s->New;
     q->BehindOther = a->Running && a->RunningCtx != c;
+    /* JobFlushReduce: the UMD wrote the commands before this; a cache
+     * flush after this read makes the chains' start flush redundant. */
+    q->FlushId = a->FlushReduce && a->GpuUp ? MkLatestFlushId(&a->Gpu) : 0;
     /* The resubmission of a submission preempted part way: the context's
      * next one, with the same commands. Anything else and the saved point
      * is dropped. */
@@ -1854,6 +2064,11 @@ static void TdrSnap(MW_ADAPTER *a)
         t->Sub[k][2] = MsSince(a, r->SubmitTick, now);
         t->Sub[k][3] = MsSince(a, r->DoneTick, now);
     }
+    t->AheadOn = a->AheadOn;
+    if (a->AheadOn) {
+        t->AheadMs = (ULONG)((it - a->AheadStart) / 10000);
+        t->AheadFence = a->Queue[a->AheadIdx].FenceId;
+    }
 }
 
 static BOOLEAN SyncTdrSnapOnly(PVOID Context)
@@ -1869,7 +2084,11 @@ static BOOLEAN SyncReset(PVOID Context)
     TdrSnap(a);
     if (a->Running)
         MkJobHardStop(&a->Gpu, a->RunningSlot);
+    if (a->AheadOn)
+        MkJobHardStop(&a->Gpu, 1);
     a->Running = FALSE;
+    a->AheadOn = FALSE;
+    BusyUpdate(a);
     /* A TDR above 600 MHz: 594 MHz now, counted for the fault policy. */
     MwGpuClkResetFault(a);
     a->QHead = a->QCount = 0;

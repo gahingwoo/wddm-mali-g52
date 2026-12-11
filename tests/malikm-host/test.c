@@ -10,6 +10,7 @@
 #include "mock/ntddk.h"
 #include "../../drivers/malikm/malikm.h"
 #include "sim.h"
+#include "../../drivers/maliwddm/overlap_calc.h"
 
 static DEVICE_CONTEXT dev;
 static FILE_CONTEXT file;
@@ -108,6 +109,150 @@ static mk_u64 param(ULONG p, int *r)
     MK_GET_PARAM g = {p, 0, 0};
     *r = drm(MALIKM_NR_PANFROST_GET_PARAM, &g, sizeof(g), NULL, 0);
     return g.value;
+}
+
+
+/* ---- maliwddm's JobOverlap on the simulated slots ----
+ *
+ * command.c is not built here (it needs dxgkrnl), so this is a small
+ * scheduler with the same shape as its Kick and Reap: the head's chains
+ * one at a time, a chain started ahead on slot 1 when overlap_calc.h's
+ * MwOverlapPick says so, promoted when its submission becomes the head,
+ * completions in queue order. The decision is overlap_calc.h's own code;
+ * the hardware side is maligpu.c's. The simulator checks what matters:
+ * every fragment tile finds its own batch's token in its tiler heap.
+ */
+#define OQ 16
+struct ocmd { ULONG slot; mk_u64 jc; int marked; };
+struct osub {
+    ULONG count, next, fence, flush_id;
+    struct ocmd c[2];
+    const void *ctx;
+};
+static struct {
+    struct osub q[OQ];
+    ULONG head, qcount;
+    int running, running_slot, ahead_on;
+    ULONG ahead_idx, starts, flag;
+    int flush_reduce;
+    ULONG done[64], ndone;
+} os;
+
+static void o_start(ULONG slot, const struct osub *s, mk_u64 jc)
+{
+    (void)MkJobTakeStatus(&dev.Gpu, slot);
+    MkJobStartEx(&dev.Gpu, slot, jc, (os.flag++ & 1) != 0, os.flush_reduce, s->flush_id);
+}
+
+static void o_kick(void)
+{
+    while (!os.running && os.qcount) {
+        struct osub *s = &os.q[os.head];
+        if (os.ahead_on && os.ahead_idx == os.head) {
+            os.ahead_on = 0;
+            os.running = 1;
+            os.running_slot = 1;
+            break;
+        }
+        if (s->next >= s->count) {
+            os.done[os.ndone++] = s->fence;
+            os.head = (os.head + 1) % OQ;
+            os.qcount--;
+            continue;
+        }
+        const struct ocmd *c = &s->c[s->next++];
+        os.running = 1;
+        os.running_slot = c->slot;
+        o_start(c->slot, s, c->jc);
+    }
+    if (os.running && !os.ahead_on) {
+        MW_OVL_STATE st = {1, 0, 1, 0, 0, (unsigned)os.running, (unsigned)os.running_slot, 0};
+        MW_OVL_SUB v[MW_OVL_SCAN + 1];
+        unsigned n = 0, pick;
+        for (; n < os.qcount && n <= MW_OVL_SCAN; n++) {
+            const struct osub *s = &os.q[(os.head + n) % OQ];
+            v[n].Count = s->count;
+            v[n].Next = s->next;
+            v[n].FirstSlot = s->count ? s->c[0].slot : 0;
+            v[n].FirstMarked = s->count && s->c[0].marked;
+            v[n].Resume = 0;
+            v[n].Ctx = s->ctx;
+        }
+        if (MwOverlapPick(&st, v, n, &pick) == MW_OVL_START) {
+            struct osub *s = &os.q[(os.head + pick) % OQ];
+            const struct ocmd *c = &s->c[s->next++];
+            os.ahead_on = 1;
+            os.ahead_idx = (os.head + pick) % OQ;
+            os.starts++;
+            o_start(1, s, c->jc);
+        }
+    }
+}
+
+static int o_reap(void)
+{
+    int any = 0;
+    if (os.ahead_on && (MkJobTakeStatus(&dev.Gpu, 1) & 2)) {
+        os.ahead_on = 0;
+        any = 1;
+    }
+    if (os.running && (MkJobTakeStatus(&dev.Gpu, os.running_slot) & (1u << os.running_slot))) {
+        os.running = 0;
+        any = 1;
+    }
+    return any;
+}
+
+static void o_run(void)
+{
+    for (int guard = 0; guard < 100000 && (os.qcount || os.running || os.ahead_on); guard++) {
+        o_kick();
+        if (!o_reap())
+            sim_run(0, 3);              /* the fragment chain gets a few more tiles */
+    }
+}
+
+/* Batch k's jobs at Base: a tiler job writing token k + 1 into Heap, and a
+ * fragment job of Tiles tiles that checks Heap and counts into Count. */
+static void o_batch(volatile ULONG *cpu, mk_u64 va, ULONG off, mk_u64 heap, ULONG token, mk_u64 count,
+                    ULONG tiles)
+{
+    volatile ULONG *vt = cpu + off / 4, *fr = cpu + (off + 64) / 4;
+    memset((void *)vt, 0, 128);
+    vt[4] = 1u | (4u << 1) | (1u << 16);        /* tiler, as the simulator has it */
+    vt[8] = (ULONG)heap;
+    vt[9] = (ULONG)(heap >> 32);
+    vt[10] = token;
+    fr[4] = 1u | (9u << 1) | (1u << 16);
+    fr[8] = (ULONG)count;
+    fr[9] = (ULONG)(count >> 32);
+    fr[10] = tiles;
+    fr[11] = (ULONG)heap;
+    fr[12] = (ULONG)(heap >> 32);
+    fr[13] = token;
+    (void)va;
+}
+
+static void o_queue(mk_u64 va, ULONG off, int marked, const void *ctx, ULONG fence)
+{
+    struct osub *s = &os.q[(os.head + os.qcount) % OQ];
+    memset(s, 0, sizeof(*s));
+    s->count = 2;
+    s->c[0] = (struct ocmd){1, va + off, marked};
+    s->c[1] = (struct ocmd){0, va + off + 64, 0};
+    s->ctx = ctx;
+    s->fence = fence;
+    s->flush_id = MkLatestFlushId(&dev.Gpu);    /* at submission, after the CPU wrote the jobs */
+    os.qcount++;
+}
+
+static void o_queue_empty(const void *ctx, ULONG fence)
+{
+    struct osub *s = &os.q[(os.head + os.qcount) % OQ];
+    memset(s, 0, sizeof(*s));
+    s->ctx = ctx;
+    s->fence = fence;
+    os.qcount++;
 }
 
 #define SEC 1000000000LL
@@ -344,6 +489,112 @@ int main(void)
               sim.started_while_active);
     }
 
+
+    /* JobOverlap: two slots at once (see o_kick above). */
+    {
+        static const char ctx_a = 'a', ctx_b = 'b';
+        const ULONG tiles = 20, nb = 10;
+        mk_u32 ob;
+        mk_u64 ova;
+        CHECK(create_bo(128 * 1024, 0, &ob, &ova) == 0, "overlap bo");
+        volatile ULONG *oc = map_bo(ob, 128 * 1024);
+        CHECK(oc != NULL, "overlap map");
+        mk_u64 heap[2] = {ova + 0x8000, ova + 0x8100};
+        ULONG fence = 100;
+        unsigned corrupt0 = sim.heap_corrupt, active0;
+
+        memset((void *)oc, 0, 128 * 1024);
+        /* Batches alternate heaps, as mesa-patches/0095 makes them, so
+         * the UMD marks each vertex/tiler chain but the first. A present
+         * (no chains) between batches 3 and 4, and batch 6 from another
+         * context. */
+        memset(&os, 0, sizeof(os));
+        sim.max_active = 0;
+        sim_tile_budget = 5;
+        for (ULONG k = 0; k < nb; k++) {
+            o_batch(oc, ova, k * 0x100, heap[k & 1], k + 1, ova + 0x10000 + k * 0x100, tiles);
+            if (k == 4)
+                o_queue_empty(&ctx_a, fence++);
+            o_queue(ova, k * 0x100, k != 0, k == 6 ? (const void *)&ctx_b : &ctx_a, fence++);
+        }
+        sim_cpu_wrote();
+        o_run();
+        sim_tile_budget = 0;
+        int once = 1;
+        for (ULONG k = 0; k < nb; k++)
+            for (ULONG t = 0; t < tiles; t++)
+                once &= oc[(0x10000 + k * 0x100) / 4 + t] == 1;
+        CHECK(once, "a fragment tile ran other than once");
+        CHECK(sim.heap_corrupt == corrupt0, "%u tiles read another batch's heap", sim.heap_corrupt - corrupt0);
+        CHECK(sim.max_active == 2, "at most %u chains at once", sim.max_active);
+        /* Not batch 0 (unmarked), not batch 6 (another context), not
+         * batch 7 (behind another context's fragment chain). */
+        CHECK(os.starts == nb - 3, "%u vertex/tiler chains started ahead, want %u", os.starts, nb - 3);
+        int ordered = os.ndone == nb + 1;
+        for (ULONG i = 0; ordered && i < os.ndone; i++)
+            ordered = os.done[i] == 100 + i;
+        CHECK(ordered, "%u completions, not in fence order", os.ndone);
+
+        /* Nothing marked: one chain at a time, as before. */
+        memset(&os, 0, sizeof(os));
+        sim.max_active = 0;
+        sim_tile_budget = 5;
+        memset((void *)(oc + 0x10000 / 4), 0, 0x4000);
+        for (ULONG k = 0; k < 4; k++)
+            o_queue(ova, k * 0x100, 0, &ctx_a, fence++);
+        o_run();
+        sim_tile_budget = 0;
+        CHECK(os.starts == 0 && sim.max_active == 1, "unmarked chains overlapped: %u starts, %u at once",
+              os.starts, sim.max_active);
+
+        /* The oracle fails where it should: a mark on a batch that uses
+         * the same heap as the fragment chain before it (a UMD bug). */
+        memset(&os, 0, sizeof(os));
+        sim_tile_budget = 5;
+        active0 = sim.heap_corrupt;
+        o_batch(oc, ova, 0x000, heap[0], 1, ova + 0x10000, tiles);
+        o_batch(oc, ova, 0x100, heap[0], 2, ova + 0x10100, tiles);
+        o_queue(ova, 0x000, 0, &ctx_a, fence++);
+        o_queue(ova, 0x100, 1, &ctx_a, fence++);
+        o_run();
+        sim_tile_budget = 0;
+        CHECK(sim.heap_corrupt > active0, "a shared heap under overlap went unnoticed");
+        sim.heap_corrupt = active0;
+
+        /* JobFlushReduce. A chain whose flush ID was read at submission,
+         * after its commands were written, never skips a flush it needs. */
+        {
+            unsigned skipped0 = sim.start_flushes_skipped, stale0 = sim.stale_starts;
+            memset(&os, 0, sizeof(os));
+            os.flush_reduce = 1;
+            sim_tile_budget = 5;
+            for (ULONG k = 0; k < 6; k++)
+                o_batch(oc, ova, k * 0x100, heap[k & 1], k + 1, ova + 0x10000 + k * 0x100, tiles);
+            sim_cpu_wrote();
+            for (ULONG k = 0; k < 6; k++)
+                o_queue(ova, k * 0x100, k != 0, &ctx_a, fence++);
+            o_run();
+            sim_tile_budget = 0;
+            CHECK(sim.start_flushes_skipped > skipped0, "flush reduction skipped nothing");
+            CHECK(sim.stale_starts == stale0, "%u chains skipped a flush they needed",
+                  sim.stale_starts - stale0);
+
+            /* And the oracle: an ID read before the CPU wrote (a driver
+             * bug) skips a flush that was needed. */
+            ULONG early = MkLatestFlushId(&dev.Gpu);
+            write_job(oc, ova + 0x7000, 0x1234);
+            MkJobStart(&dev.Gpu, 1, ova, FALSE);        /* a flush after the early read */
+            CHECK((MkJobTakeStatus(&dev.Gpu, 1) & 2) != 0, "plain chain");
+            write_job(oc, ova + 0x7000, 0x5678);
+            sim_cpu_wrote();
+            MkJobStartEx(&dev.Gpu, 1, ova, TRUE, TRUE, early);
+            CHECK((MkJobTakeStatus(&dev.Gpu, 1) & 2) != 0, "early-ID chain");
+            CHECK(sim.stale_starts == stale0 + 1, "a stale start went unnoticed");
+            sim.stale_starts = stale0;
+        }
+        CHECK(sim.started_while_active == 0, "a slot was started while active: %u", sim.started_while_active);
+    }
+
     /* The process exits with BOs, a mapping and syncobjs still open. */
     MkFileCleanup(&dev, &file);
     MkWorkerStop(&dev);
@@ -355,6 +606,8 @@ int main(void)
     CHECK(sim.flush_without_lock == 0, "FLUSH_PT without LOCK %u", sim.flush_without_lock);
     CHECK(sim.started_while_locked == 0, "job started with AS locked %u", sim.started_while_locked);
     CHECK(sim.started_unpowered == 0, "job started unpowered %u", sim.started_unpowered);
+    CHECK(sim.heap_corrupt == 0, "tiles read another batch's heap %u", sim.heap_corrupt);
+    CHECK(sim.stale_starts == 0, "chains skipped a needed start flush %u", sim.stale_starts);
 
     printf("%d checks, %d failed; jobs %u/%u, writes %u, MMU flushes %u, resets %u -> %s\n",
            checks, fails, sim.jobs[0], sim.jobs[1], sim.writes, sim.flushes, sim.resets,
