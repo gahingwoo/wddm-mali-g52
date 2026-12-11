@@ -23,10 +23,11 @@ tessellation, and Panfrost has no D3D11 compute model through this
 frontend. 10_1 is what ANGLE needs for OpenGL ES 3.0, and so what Edge
 needs ([EDGE-CREATEDEVICE.md](EDGE-CREATEDEVICE.md)).
 
-On the D3D11.1 DDI, `DrawInstancedIndirect` and
-`DrawIndexedInstancedIndirect` work (Mesa patch 0097): the G52 has no
-indirect draws in hardware, so the arguments are read on the CPU after the
-GPU work that writes them. `DispatchIndirect` does nothing, as `Dispatch`
+At 11_0, `DrawInstancedIndirect` and `DrawIndexedInstancedIndirect`
+work (Mesa patch 0097): the G52 has no indirect draws in hardware, so the
+arguments are read on the CPU after the GPU work that writes them. At
+10_x the runtime refuses an indirect-arguments buffer (`E_INVALIDARG`),
+so no program there reaches them. `DispatchIndirect` does nothing, as `Dispatch`
 does: there is no compute stage. Test: `tools/windows/indirecttest.cpp`.
 
 Not implemented:

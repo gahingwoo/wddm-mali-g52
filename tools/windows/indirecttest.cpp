@@ -11,10 +11,11 @@
  *   nocheck  print the comparisons but do not fail on them (MALIKM_FAKE:
  *            nothing executes the jobs, so the pixels are arbitrary)
  *
- * The D3D11 runtime reaches the UMD's indirect entry points only on its
- * D3D11.1 interface: in a process maliwddm's UmdVideo names (feature level
- * 10_x) and in Chromium's GPU process with UmdReportFL11 (11_0). Run it as
- * a copy named msedge.exe with --type=gpu-process for the second.
+ * The D3D11 runtime reaches the UMD's indirect entry points only at 11_0,
+ * which the UMD gives only to Chromium's GPU process with UmdReportFL11:
+ * run it as a copy named msedge.exe with --type=gpu-process. At 10_x the
+ * runtime refuses the arguments buffer (E_INVALIDARG, CI run 48677871611),
+ * on UmdVideo's D3D11.1 device as on the D3D10.1 DDI: exit 3.
  *
  * Each case clears a 64x32 target, makes the draw directly and reads the
  * pixels back, then clears again, makes the same draw with its arguments
