@@ -1742,7 +1742,7 @@ jobs:
           Push-Location build
           & $cc '@abi-flags.rsp' ..\gcc\check.c /Fe:..\abi\check.exe /link /SUBSYSTEM:CONSOLE
           if ($LASTEXITCODE) { Pop-Location; throw 'check.c did not build' }
-          & $cc '@abi-flags.rsp' ..\tests\valhall-pack\cs.c /Fe:..\abi\cs.exe /link /SUBSYSTEM:CONSOLE @libs advapi32.lib ole32.lib shell32.lib dbghelp.lib ws2_32.lib
+          & $cc '@abi-flags.rsp' ..\tests\valhall-pack\cs.c /Fe:..\abi\cs.exe /link /SUBSYSTEM:CONSOLE @libs advapi32.lib ole32.lib shell32.lib dbghelp.lib ws2_32.lib synchronization.lib
           if ($LASTEXITCODE) { Pop-Location; throw 'cs.c did not build' }
           Pop-Location
           .\abi\check.exe > abi\pack.txt
