@@ -1685,7 +1685,7 @@ static u32 plat_rd(void *ctx, u32 off)
     switch (off) {
     case GPU_ID: return s->cfg.gpu_id;
     case GPU_L2_FEATURES: return 0x07120306;
-    case GPU_CORE_FEATURES: return 0x4;
+    case GPU_CORE_FEATURES: return 0;                       /* variant 0: "G610" in Mesa's pan_model.c */
     case GPU_TILER_FEATURES: return 0x809;
     case GPU_MEM_FEATURES: return 0x301;
     case GPU_MMU_FEATURES: return s->cfg.mmu_features;

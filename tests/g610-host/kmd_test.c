@@ -443,6 +443,7 @@ static void test_query(void)
         CHECK_EQ(w[18] | ((u64)w[19] << 32), 0x50005);  /* shader_present */
         CHECK_EQ(w[20], 1);                     /* l2_present */
         CHECK_EQ(w[22], 1);                     /* tiler_present */
+        CHECK_EQ(w[24], 0);                     /* core_features: Mesa's "G610" variant */
     }
     {
         struct csf_dev_query a = {CSF_QUERY_CSIF_INFO, 24, 0};

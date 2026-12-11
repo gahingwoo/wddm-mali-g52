@@ -1971,7 +1971,10 @@ jobs:
             return $m.Value
           }
 
+          # Every driver call in tri-kmd.err (the artifact) if something fails.
+          $env:MALIKM_TRACE = '1'
           $r = Run-Triangle 'tri-kmd'
+          Remove-Item Env:MALIKM_TRACE
           $s1 = Check 'tri-kmd' $r
           if ($s1 -notmatch 'idvs [1-9]') { throw 'no draw reached the simulated GPU' }
 
