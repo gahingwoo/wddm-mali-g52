@@ -28,5 +28,10 @@ page. With `MALIKM_FAKE=1 MALIKM_FAKE_GPU=g610` it emulates a G610. GPU VAs
 are the kernel driver's to choose (`mesa-patches/0089`);
 `MALIKM_FAKE_KMD_VA=0` leaves them to Mesa, as on Linux.
 
+`MALIKM_LOOP=path\to\malicsf_loop.dll` sends every request to the G610
+kernel driver built for user mode on a simulated GPU
+(`tests/g610-host/loop.c`) instead of `\\.\MaliG52`. It is a test
+harness for CI.
+
 Not implemented: PRIME (dma-buf) import and export, opaque syncobj fds,
 anonymous and file mappings. They fail with `ENOSYS`.

@@ -20,6 +20,8 @@ on:
       - 'tools/windows/fl11test.cpp'
       - 'tools/windows/vdectest/**'
       - 'video/**'
+      - 'drivers/malicsf/**'
+      - 'drivers/g610probe/**'
   workflow_dispatch:
 
 permissions:
@@ -1886,3 +1888,110 @@ jobs:
             *-crash.txt
             *-hang.txt
             trace/
+
+  panfrost-g610-kmd:
+    # The same UMD and D3D11 triangle, but the shim talks to drivers/malicsf
+    # (the G610 kernel driver) built for user mode on tests/g610-host's
+    # simulated G610 with the real arch10.8 firmware (MALIKM_LOOP). Mesa's
+    # streams go through the driver's VM_BIND, KMD ring and syncobjs and are
+    # executed by the simulator's CS interpreter; nothing renders, so the
+    # pixels are arbitrary (exit code 2). The second run makes the tiler
+    # run out of heap: the driver grows the heap on TILER_OOM, then refuses
+    # past max_chunks and Mesa's exception handler renders incrementally.
+    name: Panfrost triangle on drivers/malicsf and a simulated G610 (ARM64)
+    needs: panfrost
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mesa-d3d10umd-panfrost-arm64
+          path: out
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: arm64
+      - name: Firmware and the loop DLL
+        shell: pwsh
+        run: |
+          # Fetched, never committed: the blob is Arm's (LICENCE.mali-csffw-vpu).
+          $rev = '930ef9046e3848df688d98b7d5e68154b031dc66'
+          $fw = Join-Path $env:RUNNER_TEMP 'mali_csffw.bin'
+          curl.exe -fsSL -o $fw "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/arm/mali/arch10.8/mali_csffw.bin?id=$rev"
+          if ($LASTEXITCODE) { curl.exe -fsSL -o $fw "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$rev/arm/mali/arch10.8/mali_csffw.bin" }
+          $h = (Get-FileHash $fw -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne 'a27847ea11f8efb3136340c3ba8aab413ae25145eeb4a7f64ff5edd829a2405b') { throw "firmware hash $h" }
+          $cl = Join-Path (Join-Path $env:VCINSTALLDIR 'Tools\Llvm\ARM64\bin') 'clang-cl.exe'
+          & $cl /nologo /O2 /MD /LD /D_CRT_SECURE_NO_WARNINGS /Iinclude /Idrivers\g610probe `
+            tests\g610-host\loop.c tests\g610-host\kmd_os.c tests\g610-host\sim.c `
+            drivers\malicsf\csf_core.c drivers\malicsf\csf_sched.c drivers\malicsf\csf_uapi.c `
+            drivers\g610probe\g610_core.c drivers\g610probe\g610_m2.c /Fe:out\malicsf_loop.dll
+          if ($LASTEXITCODE) { throw 'malicsf_loop.dll build failed' }
+          "MALICSF_LOOP_FW=$fw" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Triangle on the driver, then with the tiler heap run short
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $env:GALLIUM_DRIVER = 'panfrost'
+          $env:MALIKM_LOOP = (Resolve-Path out\malicsf_loop.dll).Path
+          $dll = (Resolve-Path out\libgallium_d3d10.dll).Path
+          $exe = (Resolve-Path out\triangle.exe).Path
+          $cdb = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers' -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -match 'arm64' } | Select-Object -First 1).FullName
+          function Run-Triangle($tag) {
+            $p = Start-Process -FilePath $exe -ArgumentList "`"$dll`"" -NoNewWindow -PassThru `
+                   -RedirectStandardOutput "$tag.out" -RedirectStandardError "$tag.err"
+            $hung = -not $p.WaitForExit(180000)
+            if ($hung) {
+              if ($cdb) { & $cdb -p $p.Id -y (Split-Path $dll) -c '.lines -e; ~*kn 40; q' 2>&1 | Out-File "$tag-hang.txt" }
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            }
+            $code = if ($hung) { 'hang' } else { $p.ExitCode }
+            if ($code -is [int] -and $code -lt 0 -and $cdb) {
+              & $cdb -g -G -y (Split-Path $dll) -c '.lines -e; kn 40; r; q' $exe $dll 2>&1 | Out-File "$tag-crash.txt"
+            }
+            Write-Host "${tag}: exit code $code"
+            Get-ChildItem . -Filter "$tag*" | ForEach-Object {
+              if ($_.Name -match '\.(out|err)$') { Get-Content $_.FullName | Select-Object -Last 40 | Out-Host }
+              if ($_.Name -match '-(crash|hang)\.txt$') { Get-Content $_.FullName | Select-String -NotMatch 'NatVis|ModLoad' | Select-Object -Last 80 | Out-Host }
+            }
+            return $code
+          }
+          function Check($tag, $code) {
+            $all = (Get-Content "$tag.out", "$tag.err" -ErrorAction SilentlyContinue) -join "`n"
+            if ($code -ne 0 -and $code -ne 2) { throw "${tag}: triangle.exe $code" }
+            if ($all -match 'using softpipe') { throw "${tag}: fell back to softpipe" }
+            if ($all -notmatch 'malicsf-loop: driver up') { throw "${tag}: the driver did not come up" }
+            if ($all -notmatch 'malicsf-loop: submit 1 -> 0') { throw "${tag}: nothing was submitted to the driver" }
+            $m = [regex]::Match($all, 'malicsf-loop: opens .*')
+            if (-not $m.Success) { throw "${tag}: no summary from the driver" }
+            Write-Host $m.Value
+            if ($m.Value -notmatch 'sim error: none') { throw "${tag}: the simulated GPU saw a protocol error" }
+            if ($m.Value -notmatch ' failed 0 timedout 0 ') { throw "${tag}: a job failed or timed out" }
+            if ($m.Value -match 'submitted (\d+) done (\d+)' -and [int]$Matches[2] -lt 1) { throw "${tag}: no job completed" }
+            return $m.Value
+          }
+
+          $r = Run-Triangle 'tri-kmd'
+          $s1 = Check 'tri-kmd' $r
+          if ($s1 -notmatch 'idvs [1-9]') { throw 'no draw reached the simulated GPU' }
+
+          # 256 KiB chunks, one to start with, at most two; each draw takes
+          # 2.5 chunks: the first OOM grows the heap, the next is refused.
+          $env:pan_csf_chunk_size = '262144'
+          $env:pan_csf_initial_chunks = '1'
+          $env:pan_csf_max_chunks = '2'
+          $env:MALICSF_SIM_TILER_BYTES = '655360'
+          $r = Run-Triangle 'tri-kmd-oom'
+          $s2 = Check 'tri-kmd-oom' $r
+          if ($s2 -notmatch ' grown [1-9]') { throw 'TILER_OOM never grew the heap' }
+          if ($s2 -notmatch ' refused [1-9]') { throw 'TILER_OOM was never refused past max_chunks' }
+          if ($s2 -notmatch 'incremental [1-9]') { throw 'Mesa''s OOM handler never rendered incrementally' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g610-kmd
+          path: |
+            *.out
+            *.err
+            *-crash.txt
+            *-hang.txt

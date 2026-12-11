@@ -62,7 +62,7 @@ pt_on(int fd)
       DWORD got = 0;
       HANDLE h = fd_handle(fd);
       if (h != INVALID_HANDLE_VALUE &&
-          DeviceIoControl(h, IOCTL_MALIKM_VERSION, &v, sizeof(v), &v, sizeof(v), &got, NULL) &&
+          dev_ioctl(h, IOCTL_MALIKM_VERSION, &v, sizeof(v), &got) &&
           got >= sizeof(v))
          k = strncmp(v.Name, "panthor", sizeof(v.Name)) == 0;
       else
