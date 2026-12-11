@@ -644,9 +644,11 @@ static int vm_unmap_range(struct csf_dev *d, struct csf_vm *vm, u64 va, u64 size
             tail.size = e - tail.va;
             tail.bo_off += tail.va - s;
             m->size = va - s;
-            tail.bo->refs++;
+            if (tail.bo)
+                tail.bo->refs++;
             if (vma_insert(d, &vm->maps, &vm->nmaps, &vm->cap, &tail)) {
-                tail.bo->refs--;
+                if (tail.bo)
+                    tail.bo->refs--;
                 ret = -MK_ENOMEM;
             }
             break;

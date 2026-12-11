@@ -68,19 +68,45 @@ void csf_fence_signal(struct csf_dev *d, struct csf_fence *f, s32 error)
     d->progress++;
 }
 
-/* A fence that is done when all of fs (referenced here) are. */
+/* The queue fences of fs that are not done (into out, if given), looking through
+ * joins: a join only ever holds queue fences, so chains stay one deep. */
+static u32 live_leaves(struct csf_fence **fs, u32 n, struct csf_fence **out)
+{
+    u32 i, k, m = 0;
+
+    for (i = 0; i < n; i++) {
+        struct csf_fence *f = fs[i];
+
+        if (csf_fence_done(f))
+            continue;
+        if (f->q) {
+            if (out)
+                out[m] = f;
+            m++;
+            continue;
+        }
+        for (k = 0; k < f->ndeps; k++)
+            if (!csf_fence_done(f->deps[k])) {
+                if (out)
+                    out[m] = f->deps[k];
+                m++;
+            }
+    }
+    return m;
+}
+
+/* A fence that is done when all of fs are. */
 static struct csf_fence *fence_join(struct csf_dev *d, struct csf_fence **fs, u32 n)
 {
     struct csf_fence *f;
-    u32 i, live = 0;
+    u32 i, live = live_leaves(fs, n, NULL);
 
-    for (i = 0; i < n; i++)
-        if (!csf_fence_done(fs[i]))
-            live++;
-    if (live == 1)
-        for (i = 0; i < n; i++)
-            if (!csf_fence_done(fs[i]))
-                return csf_fence_get(fs[i]);
+    if (live == 1) {
+        struct csf_fence *only = NULL;
+
+        (void)live_leaves(fs, n, &only);
+        return csf_fence_get(only);
+    }
     f = csf_fence_new(d);
     if (!f)
         return NULL;
@@ -93,9 +119,9 @@ static struct csf_fence *fence_join(struct csf_dev *d, struct csf_fence **fs, u3
         csf_free(d, f);
         return NULL;
     }
-    for (i = 0; i < n; i++)
-        if (!csf_fence_done(fs[i]))
-            f->deps[f->ndeps++] = csf_fence_get(fs[i]);
+    f->ndeps = live_leaves(fs, n, f->deps);
+    for (i = 0; i < f->ndeps; i++)
+        csf_fence_get(f->deps[i]);
     return f;
 }
 

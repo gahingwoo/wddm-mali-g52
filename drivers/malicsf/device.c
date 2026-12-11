@@ -621,7 +621,7 @@ static void WorkerStop(PDEVICE_CONTEXT c)
 /* Firmware file                                                     */
 /* ---------------------------------------------------------------- */
 
-static NTSTATUS ReadFile(PCWSTR Path, PUCHAR *Out, SIZE_T *OutSize)
+static NTSTATUS CsfReadFile(PCWSTR Path, PUCHAR *Out, SIZE_T *OutSize)
 {
     UNICODE_STRING p;
     OBJECT_ATTRIBUTES oa;
@@ -673,13 +673,13 @@ static NTSTATUS LoadFirmware(PDEVICE_CONTEXT c)
     WCHAR path[600];
     NTSTATUS st;
 
-    st = ReadFile(L"\\SystemRoot\\System32\\drivers\\mali_csffw.bin", &c->Fw, &c->FwSize);
+    st = CsfReadFile(L"\\SystemRoot\\System32\\drivers\\mali_csffw.bin", &c->Fw, &c->FwSize);
     PlatLog(c, "FwOpenSystem32Drivers", (ULONG)st);
     if (NT_SUCCESS(st) || !g_DriverDir[0])
         return st;
     if (!NT_SUCCESS(RtlStringCbPrintfW(path, sizeof(path), L"%wsmali_csffw.bin", g_DriverDir)))
         return st;
-    st = ReadFile(path, &c->Fw, &c->FwSize);
+    st = CsfReadFile(path, &c->Fw, &c->FwSize);
     PlatLog(c, "FwOpenDriverDir", (ULONG)st);
     return st;
 }
