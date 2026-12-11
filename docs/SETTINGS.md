@@ -10,6 +10,10 @@ there means the default. Other docs link here instead of repeating this.
 | Device Parameters | `HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7402\0\Device Parameters` | at adapter start, unless the table says otherwise |
 | Parameters | `HKLM\SYSTEM\CurrentControlSet\Services\maliwddm\Parameters` | once, in DriverEntry: a change needs a full reboot |
 
+On the RK3566 (TaishanPi 1M) the device is `RKCP6402`, so Device
+Parameters is `...\Enum\ACPI\RKCP6402\0\Device Parameters`
+([RK3566.md](RK3566.md)).
+
 The subkey `Device Parameters\maliwddm` holds the driver's trace values
 (`Hpd_*`, `Tdr<n>_*`, `Fail_*`, `Probe2000\Wd_*` and so on). It is for
 reading. A setting written there has no effect.
@@ -21,6 +25,26 @@ reg add "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP7402\0\Device Parameters" /
 ```
 
 To go back to the default, delete the value (`reg delete ... /v HdmiHpd /f`).
+
+## Not yet board-tested
+
+The changes below are in the driver but have not run on a board. Each
+has the default its own branch chose; one switch at a time is enough to
+compare. Those without a switch are always on.
+
+| Change | Switch | Default | Takes effect |
+|---|---|---|---|
+| A window's blt present lands in dxgkrnl's staging surface from the GPU | `PresentInPlace` | 1 | adapter start (reboot) |
+| BOs in Panfrost's BO cache left out of each render's allocation list | `UmdSkipCachedBos` | 1 | running processes, within a second |
+| A patch location for every allocation of a render (WDDM 2.x only; 1.3 always) | `PatchList` | 1 | adapter start (reboot) |
+| Vertex/tiler chain on job slot 1 beside the previous fragment chain | `JobOverlap` | 0 | adapter start (reboot); ignored with `TimeSlice` |
+| Start cache flush skipped when the GPU has flushed since the submission | `JobFlushReduce` | 0 | adapter start (reboot) |
+| Bifrost spills ordered by node on equal distance (Mesa patch 0096) | none | on | the UMD |
+| D3D11 indirect draws at feature level 11_0 (Mesa patch 0097) | none (`D3D10UMD_INDIRECT_CPU=1` reads the arguments in the frontend) | on | the UMD |
+| RK3566 (`RKCP6402`): rendering on the Mali, flips copied to the firmware framebuffer | none (the hardware ID) | on | install |
+| Panthor uAPI in the shim (Mesa patch 0089), for the G610 | none (a device whose version says "panthor"; never the G52) | on | the UMD |
+
+`g610probe` is a separate driver for the RK3588 and not in the G52 package.
 
 ## Device Parameters
 
