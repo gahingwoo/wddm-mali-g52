@@ -743,8 +743,8 @@ static void test_submit(void)
 
         CHECK_EQ(submit(&t, g, 0, s.cs.va, s.n * 8, &sig, 1), 0);
         CHECK_EQ(so_wait(&t, &so, (u64[]){1}, 1, 0, 1000000000, NULL), 0);
-        CHECK_EQ(((u32 *)data.cpu)[0x41], 42);
-        CHECK_EQ(((u32 *)data.cpu)[0x42], 0xc0ffee);
+        CHECK_EQ(((u32 *)data.cpu)[0x40], 42);          /* r11, r12: consecutive words */
+        CHECK_EQ(((u32 *)data.cpu)[0x41], 0xc0ffee);
         CHECK_EQ(so_point(&t, so), 1);
         /* The KMD ring flushed (a stale id: skipped) and the stream flushed (id 0: forced). */
         CHECK_EQ(t.h.sim.csg[0].cs[0].flushes_skipped + t.h.sim.csg[0].cs[0].flushes, 2);

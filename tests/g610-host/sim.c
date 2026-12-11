@@ -1023,7 +1023,7 @@ static int cs_exec(struct sim *s, u32 g, u32 c, u64 ins, u64 pc)
     case 20:                                    /* LOAD_MULTIPLE */
     case 21: {                                  /* STORE_MULTIPLE */
         u64 va;
-        u32 i;
+        u32 i, k = 0;
 
         if (!reg_ok(s, b40, 1))
             return -1;
@@ -1032,23 +1032,28 @@ static int cs_exec(struct sim *s, u32 g, u32 c, u64 ins, u64 pc)
             cs_raise(s, g, c, 1, 0x5a, va);     /* ADDR_RANGE_FAULT */
             return -1;
         }
+        /* The registers the mask picks go to consecutive words: Mesa's
+         * tiler OOM handler saves r31, r40-r46 at +0 and the next eight
+         * at +32. */
         for (i = 0; i < 16; i++) {
             u32 v;
+            u64 a;
 
             if (!(m16 & (1u << i)))
                 continue;
+            a = va + 4 * k++;
             if (!reg_ok(s, b48 + i, 0))
                 return -1;
             if (opc == 21) {
                 v = R(s, cs, b48 + i);
-                if (s->cfg.fault_store || gpu_rw(s, cs->as, va + 4 * i, &v, 4, 1)) {
-                    cs_xlat_fault(s, g, c, va + 4 * i);
+                if (s->cfg.fault_store || gpu_rw(s, cs->as, a, &v, 4, 1)) {
+                    cs_xlat_fault(s, g, c, a);
                     return -1;
                 }
                 cs->st_slot[b48 + i] = (u8)(cs->sb_other + 1);
             } else {
-                if (gpu_rw(s, cs->as, va + 4 * i, &v, 4, 0)) {
-                    cs_xlat_fault(s, g, c, va + 4 * i);
+                if (gpu_rw(s, cs->as, a, &v, 4, 0)) {
+                    cs_xlat_fault(s, g, c, a);
                     return -1;
                 }
                 W(s, cs, b48 + i, v);
