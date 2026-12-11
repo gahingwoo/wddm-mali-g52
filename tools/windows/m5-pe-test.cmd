@@ -16,7 +16,10 @@ rem A copy goes to the stick after each step too: PE run 7 bugchecked
 rem mid-test (WHEA_INTERNAL_ERROR) and the RAM disk took everything with it.
 set SAVE=copy /y X:\m5-pe-out.txt "%HERE%m5-pe-out.txt"
 set KEY=HKLM\SYSTEM\CurrentControlSet\Enum\ACPI
-echo m5-pe-test %date% %time% > "%OUT%"
+rem GPU0: RKCP7402 on the RK3576, RKCP6402 on the RK3566 (TaishanPi 1M).
+set GPU=RKCP7402
+reg query "%KEY%\RKCP6402\0" >nul 2>&1 && set GPU=RKCP6402
+echo m5-pe-test %date% %time% GPU0 %GPU% > "%OUT%"
 echo == what this WinPE has >> "%OUT%"
 rem WinPE has no findstr, timeout or choice: a pipe into a missing command
 rem ended the whole batch chain on the first run. Waits use ping.
@@ -26,7 +29,7 @@ bcdedit /enum {current} >> "%OUT%" 2>&1
 echo == devices before >> "%OUT%"
 pnputil /enum-devices /class Display >> "%OUT%" 2>&1
 pnputil /enum-devices /instanceid "ACPI\RKCP7403\0" >> "%OUT%" 2>&1
-pnputil /enum-devices /instanceid "ACPI\RKCP7402\0" >> "%OUT%" 2>&1
+pnputil /enum-devices /instanceid "ACPI\%GPU%\0" >> "%OUT%" 2>&1
 
 rem XHC0 (USB-C, ACPI\PNP0D10\0) is disabled before anything else when
 rem mali\no-xhc0 is on the stick. Every run so far ended in WHEA_INTERNAL_ERROR
@@ -70,7 +73,7 @@ ping -n 11 127.0.0.1 >nul
 echo == devices after >> "%OUT%"
 pnputil /enum-devices /class Display >> "%OUT%" 2>&1
 pnputil /enum-devices /instanceid "ACPI\RKCP7403\0" >> "%OUT%" 2>&1
-pnputil /enum-devices /instanceid "ACPI\RKCP7402\0" >> "%OUT%" 2>&1
+pnputil /enum-devices /instanceid "ACPI\%GPU%\0" >> "%OUT%" 2>&1
 
 %SAVE% >nul
 echo == m5test >> "%OUT%"
@@ -131,7 +134,7 @@ pnputil /enum-devices /connected /class USB >> "%OUT%" 2>&1
 pnputil /enum-devices /connected /class DiskDrive >> "%OUT%" 2>&1
 
 echo == maliwddm trace >> "%OUT%"
-reg query "%KEY%\RKCP7402\0\Device Parameters\maliwddm" >> "%OUT%" 2>&1
+reg query "%KEY%\%GPU%\0\Device Parameters\maliwddm" >> "%OUT%" 2>&1
 echo == malidod trace >> "%OUT%"
 reg query "%KEY%\RKCP7403\0\Device Parameters" >> "%OUT%" 2>&1
 copy /y X:\m5-pe-out.txt "%HERE%m5-pe-out.txt" >nul
