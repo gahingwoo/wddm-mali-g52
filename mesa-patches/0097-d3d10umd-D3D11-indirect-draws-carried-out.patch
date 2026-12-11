@@ -1,0 +1,261 @@
+diff --git a/src/gallium/frontends/d3d10umd/D3D11.cpp b/src/gallium/frontends/d3d10umd/D3D11.cpp
+index bb84b97..408d745 100644
+--- a/src/gallium/frontends/d3d10umd/D3D11.cpp
++++ b/src/gallium/frontends/d3d10umd/D3D11.cpp
+@@ -11,7 +11,8 @@
+  * signature did not change are the same functions, the ones that gained
+  * parameters are wrapped below, and the D3D11 stages this hardware path
+  * does not have (hull, domain, compute, unordered access, command lists)
+- * are entry points that do nothing. At 10_x the runtime does not call
++ * are entry points that do nothing. The indirect draws are carried out
++ * (Draw.cpp); the indirect dispatch is not, there being no compute stage. At 10_x the runtime does not call
+  * those; with no D3D11DDICAPS_COMMANDLISTS it emulates deferred contexts
+  * itself.
+  *
+@@ -328,7 +329,15 @@ CreateGeometryShaderWithStreamOutput11(D3D10DDI_HDEVICE hDevice,
+ 
+ /* ------------------------------------- what feature level 10_x has not */
+ 
+-static VOID APIENTRY NoDrawIndirect(D3D10DDI_HDEVICE, D3D10DDI_HRESOURCE, UINT) {}
++/* No compute shader can be created (NoCreateComputeShader), so none is
++ * bound and a dispatch, direct or indirect, has nothing to run. */
++static VOID APIENTRY
++NoDispatchIndirect(D3D10DDI_HDEVICE, D3D10DDI_HRESOURCE, UINT)
++{
++   static volatile LONG logged = 0;
++   if (InterlockedIncrement(&logged) <= 4)
++      DebugPrintf("DispatchIndirect: nothing run, no compute stage\n");
++}
+ static VOID APIENTRY NoCommandListExecute(D3D10DDI_HDEVICE, D3D11DDI_HCOMMANDLIST) {}
+ static VOID APIENTRY NoSetShaderResources(D3D10DDI_HDEVICE, UINT, UINT,
+                                           const D3D10DDI_HSHADERRESOURCEVIEW *) {}
+@@ -603,8 +612,8 @@ D3D11FillDeviceFuncs(D3D11_1DDI_DEVICEFUNCS *f, const D3D11DeviceStatics *s)
+    f->pfnResourceConvert = ResourceCopy;
+    f->pfnResourceConvertRegion = CopyRegion11;
+ 
+-   f->pfnDrawIndexedInstancedIndirect = NoDrawIndirect;
+-   f->pfnDrawInstancedIndirect = NoDrawIndirect;
++   f->pfnDrawIndexedInstancedIndirect = DrawIndexedInstancedIndirect;
++   f->pfnDrawInstancedIndirect = DrawInstancedIndirect;
+    f->pfnCommandListExecute = NoCommandListExecute;
+    f->pfnHsSetShaderResources = NoSetShaderResources;
+    f->pfnHsSetShader = NoSetShader;
+@@ -643,7 +652,7 @@ D3D11FillDeviceFuncs(D3D11_1DDI_DEVICEFUNCS *f, const D3D11DeviceStatics *s)
+    f->pfnClearUnorderedAccessViewFloat = NoClearUavFloat;
+    f->pfnCsSetUnorderedAccessViews = NoSetUnorderedAccessViews;
+    f->pfnDispatch = NoDispatch;
+-   f->pfnDispatchIndirect = NoDrawIndirect;
++   f->pfnDispatchIndirect = NoDispatchIndirect;
+    f->pfnSetResourceMinLOD = NoSetResourceMinLOD;
+    f->pfnCopyStructureCount = NoCopyStructureCount;
+    f->pfnRecycleCommandList = NoRecycleCommandList;
+diff --git a/src/gallium/frontends/d3d10umd/Draw.cpp b/src/gallium/frontends/d3d10umd/Draw.cpp
+index 388ce8c..4826704 100644
+--- a/src/gallium/frontends/d3d10umd/Draw.cpp
++++ b/src/gallium/frontends/d3d10umd/Draw.cpp
+@@ -38,9 +38,12 @@
+ 
+ #include "Debug.h"
+ 
++#include "util/u_debug.h"
+ #include "util/u_draw.h"
+ #include "util/u_memory.h"
+ 
++#include <string.h>
++
+ static unsigned
+ ClampedUAdd(unsigned a,
+             unsigned b)
+@@ -448,3 +451,176 @@ DrawAuto(D3D10DDI_HDEVICE hDevice)  // IN
+ 
+    pDevice->pipe->draw_vbo(pDevice->pipe, &info, 0, &indirect, &draw, 1);
+ }
++
++
++/*
++ * ----------------------------------------------------------------------
++ *
++ * DrawInstancedIndirect, DrawIndexedInstancedIndirect --
++ *
++ *    The D3D11 draws whose parameters are in a buffer (D3D11.cpp; the
++ *    D3D10.x interface has neither). The arguments, 4-byte aligned at
++ *    AlignedByteOffsetForArgs:
++ *       instanced:         VertexCountPerInstance, InstanceCount,
++ *                          StartVertexLocation, StartInstanceLocation
++ *       indexed instanced: IndexCountPerInstance, InstanceCount,
++ *                          StartIndexLocation, BaseVertexLocation (INT),
++ *                          StartInstanceLocation
++ *    the layouts of pipe_draw_indirect_info's 4 and 5 words.
++ *
++ *    The draw goes to the driver as a pipe_draw_indirect_info. A driver
++ *    without indirect draws in hardware (Panfrost before v10, which
++ *    includes the Mali-G52; softpipe) reads the words itself with
++ *    util_draw_indirect: a PIPE_MAP_READ map, which submits the batch
++ *    that writes the buffer (a copy, a stream output) and waits for it.
++ *
++ *    The frontend reads the words itself, with the same map, and makes the
++ *    direct draw when the driver could not be given them as they are: an
++ *    indexed draw with an index buffer offset (D3D10 adds IASetIndexBuffer's
++ *    offset to StartIndexLocation, and pipe_draw_info has no field for it)
++ *    or with no index buffer bound (the frontend's null index buffer is
++ *    sized from the count). D3D10UMD_INDIRECT_CPU=1 takes that path for
++ *    every indirect draw.
++ *
++ *    An offset that is not 4-byte aligned or arguments that end past the
++ *    buffer draw nothing (the runtime's debug layer rejects both); a zero
++ *    count or instance count draws nothing, as a direct draw.
++ *
++ * ----------------------------------------------------------------------
++ */
++
++static bool
++IndirectOnCpu(void)
++{
++   static int env = -1;
++   if (env < 0)
++      env = debug_get_bool_option("D3D10UMD_INDIRECT_CPU", false) ? 1 : 0;
++   return env != 0;
++}
++
++static struct pipe_resource *
++IndirectArgsBuffer(Device *pDevice, D3D10DDI_HRESOURCE hBufferForArgs, UINT Offset,
++                   unsigned words, const char *what)
++{
++   static volatile LONG logged = 0;
++   struct pipe_resource *res = hBufferForArgs.pDrvPrivate ? CastPipeResource(hBufferForArgs) : NULL;
++
++   if (InterlockedIncrement(&logged) <= 64)
++      DebugPrintf("  %s: arguments at offset %u of a %u-byte buffer%s\n", what, Offset,
++                  res ? res->width0 : 0u, IndirectOnCpu() ? " (read here)" : "");
++   if (!res || res->target != PIPE_BUFFER || (Offset & 3) ||
++       Offset > res->width0 || res->width0 - Offset < words * 4) {
++      static volatile LONG bad = 0;
++      if (InterlockedIncrement(&bad) <= 8)
++         DebugPrintf("%s: nothing drawn, no %u argument words at offset %u\n", what, words, Offset);
++      return NULL;
++   }
++   return res;
++}
++
++static bool
++ReadIndirectArgs(Device *pDevice, struct pipe_resource *res, UINT Offset, unsigned words,
++                 uint32_t *args, const char *what)
++{
++   struct pipe_transfer *transfer = NULL;
++   const uint32_t *map = (const uint32_t *)
++      pipe_buffer_map_range(pDevice->pipe, res, Offset, words * 4, PIPE_MAP_READ, &transfer);
++
++   if (!map || !transfer) {
++      DebugPrintf("%s: nothing drawn, the argument buffer could not be mapped\n", what);
++      return false;
++   }
++   memcpy(args, map, words * 4);
++   pipe_buffer_unmap(pDevice->pipe, transfer);
++   return true;
++}
++
++void APIENTRY
++DrawInstancedIndirect(D3D10DDI_HDEVICE hDevice,            // IN
++                      D3D10DDI_HRESOURCE hBufferForArgs,   // IN
++                      UINT AlignedByteOffsetForArgs)       // IN
++{
++   LOG_ENTRYPOINT();
++
++   Device *pDevice = CastDevice(hDevice);
++   struct pipe_resource *res = IndirectArgsBuffer(pDevice, hBufferForArgs, AlignedByteOffsetForArgs,
++                                                  4, "DrawInstancedIndirect");
++   if (!res)
++      return;
++
++   if (IndirectOnCpu()) {
++      uint32_t a[4];
++      if (ReadIndirectArgs(pDevice, res, AlignedByteOffsetForArgs, 4, a, "DrawInstancedIndirect"))
++         DrawInstanced(hDevice, a[0], a[1], a[2], a[3]);
++      return;
++   }
++
++   if (SkipDrawForGs(pDevice, "DrawInstancedIndirect"))
++      return;
++
++   ResolveState(pDevice);
++
++   struct pipe_draw_info info;
++   struct pipe_draw_indirect_info indirect;
++   struct pipe_draw_start_count_bias draw;
++
++   assert(pDevice->primitive < MESA_PRIM_COUNT);
++   util_draw_init_info(&info);
++   info.mode = pDevice->primitive;
++   memset(&indirect, 0, sizeof indirect);
++   indirect.buffer = res;
++   indirect.offset = AlignedByteOffsetForArgs;
++   indirect.stride = 4 * sizeof(uint32_t);
++   indirect.draw_count = 1;
++   /* Not read for an indirect draw; zeroed as glMultiDrawArraysIndirect's. */
++   memset(&draw, 0, sizeof draw);
++
++   pDevice->pipe->draw_vbo(pDevice->pipe, &info, 0, &indirect, &draw, 1);
++}
++
++void APIENTRY
++DrawIndexedInstancedIndirect(D3D10DDI_HDEVICE hDevice,            // IN
++                             D3D10DDI_HRESOURCE hBufferForArgs,   // IN
++                             UINT AlignedByteOffsetForArgs)       // IN
++{
++   LOG_ENTRYPOINT();
++
++   Device *pDevice = CastDevice(hDevice);
++   struct pipe_resource *res = IndirectArgsBuffer(pDevice, hBufferForArgs, AlignedByteOffsetForArgs,
++                                                  5, "DrawIndexedInstancedIndirect");
++   if (!res)
++      return;
++
++   if (IndirectOnCpu() || !pDevice->index_buffer || pDevice->ib_offset) {
++      uint32_t a[5];
++      if (ReadIndirectArgs(pDevice, res, AlignedByteOffsetForArgs, 5, a,
++                           "DrawIndexedInstancedIndirect"))
++         DrawIndexedInstanced(hDevice, a[0], a[1], a[2], (INT)a[3], a[4]);
++      return;
++   }
++
++   if (SkipDrawForGs(pDevice, "DrawIndexedInstancedIndirect"))
++      return;
++
++   ResolveState(pDevice);
++
++   struct pipe_draw_info info;
++   struct pipe_draw_indirect_info indirect;
++   struct pipe_draw_start_count_bias draw;
++
++   assert(pDevice->primitive < MESA_PRIM_COUNT);
++   util_draw_init_info(&info);
++   info.mode = pDevice->primitive;
++   info.index_size = pDevice->index_size;
++   info.index.resource = pDevice->index_buffer;
++   info.primitive_restart = true;
++   info.restart_index = pDevice->restart_index;
++   memset(&indirect, 0, sizeof indirect);
++   indirect.buffer = res;
++   indirect.offset = AlignedByteOffsetForArgs;
++   indirect.stride = 5 * sizeof(uint32_t);
++   indirect.draw_count = 1;
++   memset(&draw, 0, sizeof draw);
++
++   pDevice->pipe->draw_vbo(pDevice->pipe, &info, 0, &indirect, &draw, 1);
++}
+diff --git a/src/gallium/frontends/d3d10umd/Draw.h b/src/gallium/frontends/d3d10umd/Draw.h
+index b0b7b7b..9d99358 100644
+--- a/src/gallium/frontends/d3d10umd/Draw.h
++++ b/src/gallium/frontends/d3d10umd/Draw.h
+@@ -49,4 +49,11 @@ void APIENTRY DrawIndexedInstanced(D3D10DDI_HDEVICE hDevice, UINT IndexCountPerI
+ 
+ void APIENTRY DrawAuto(D3D10DDI_HDEVICE hDevice);
+ 
++/* D3D11 (D3D11.cpp): the arguments in a buffer. */
++void APIENTRY DrawInstancedIndirect(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hBufferForArgs,
++                                    UINT AlignedByteOffsetForArgs);
++void APIENTRY DrawIndexedInstancedIndirect(D3D10DDI_HDEVICE hDevice,
++                                           D3D10DDI_HRESOURCE hBufferForArgs,
++                                           UINT AlignedByteOffsetForArgs);
++
+ #endif

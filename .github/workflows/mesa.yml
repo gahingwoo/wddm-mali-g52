@@ -18,6 +18,7 @@ on:
       - 'tools/windows/copytest.cpp'
       - 'tools/windows/vkprobe.cpp'
       - 'tools/windows/fl11test.cpp'
+      - 'tools/windows/indirecttest.cpp'
       - 'tools/windows/vdectest/**'
       - 'video/**'
   workflow_dispatch:
@@ -731,6 +732,90 @@ jobs:
             fl-*.txt
             fl-*.err
             fl-umdlog-*
+
+      - name: Indirect draws through the D3D11.1 interface (indirecttest)
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          # 0097: DrawInstancedIndirect and DrawIndexedInstancedIndirect
+          # against the same draws made directly, pixels compared. The
+          # runtime reaches the UMD's indirect entry points only on the
+          # D3D11.1 interface: Chromium's GPU process with UmdReportFL11
+          # (11_0), checked. At 10_1 (the processes UmdVideo names, and
+          # the D3D10.1 DDI) the runtime refuses the arguments buffer
+          # (E_INVALIDARG): exit 3, checked so a change shows.
+          $dll = (Resolve-Path out\libgallium_d3d10.dll).Path
+          New-Item -ItemType Directory -Force ind | Out-Null
+          cl /nologo /W3 /O2 /EHsc /MD tools\windows\indirecttest.cpp /Fe:ind\indirecttest.exe
+          if ($LASTEXITCODE) { throw 'indirecttest build failed' }
+          Copy-Item ind\indirecttest.exe ind\msedge.exe
+          Copy-Item ind\indirecttest.exe ind\mpv.exe
+          function Run-Ind($tag, $exe, $argl) {
+            if (Test-Path C:\mali\log) { Remove-Item -Recurse -Force C:\mali\log }
+            New-Item -ItemType Directory -Force C:\mali\log | Out-Null
+            $p = Start-Process -FilePath (Resolve-Path ind\$exe).Path -ArgumentList $argl -NoNewWindow -PassThru `
+                   -RedirectStandardOutput "ind-$tag.txt" -RedirectStandardError "ind-$tag.err"
+            if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; $c = 'hang' } else { $c = $p.ExitCode }
+            Write-Host "===== ${tag}: $exe $argl -> exit $c"
+            Get-Content "ind-$tag.txt", "ind-$tag.err" -ErrorAction SilentlyContinue | Select-String -NotMatch 'ioctl|  ->' | Select-Object -Last 40 | Out-Host
+            $u = (Get-ChildItem C:\mali\log -File -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName }) -join "`n"
+            Set-Content "ind-$tag-umd.txt" $u
+            ($u -split "`n") | Select-String 'Indirect|nothing drawn|nothing run' | Select-Object -First 12 | ForEach-Object { "  umd: $($_.Line)" } | Out-Host
+            return $c
+          }
+          $r = @{}
+          # WARP: this program's own expectations, the compute shader too.
+          $r['warp'] = Run-Ind 'warp' 'indirecttest.exe' 'warp'
+          $env:GALLIUM_DRIVER = 'softpipe'
+          $env:D3D10UMD_UMDDDI = '101'
+          $env:D3D10UMD_KMT_WDDM = '1300'
+          $env:D3D10UMD_UMDFL11 = '1'
+          # 11_0: the arguments to softpipe as a pipe_draw_indirect_info,
+          # then all of them read by the frontend (D3D10UMD_INDIRECT_CPU).
+          $r['fl11'] = Run-Ind 'fl11' 'msedge.exe' "`"$dll`" --type=gpu-process"
+          $env:D3D10UMD_INDIRECT_CPU = '1'
+          $r['fl11cpu'] = Run-Ind 'fl11cpu' 'msedge.exe' "`"$dll`" --type=gpu-process"
+          Remove-Item Env:D3D10UMD_INDIRECT_CPU, Env:D3D10UMD_UMDFL11
+          # UmdVideo's D3D11.1 device at 10_1, and the D3D10.1 DDI.
+          $env:D3D10UMD_UMDVIDEO = '1'
+          $r['video'] = Run-Ind 'video' 'mpv.exe' "`"$dll`""
+          Remove-Item Env:D3D10UMD_UMDVIDEO
+          $r['d3d10'] = Run-Ind 'd3d10' 'indirecttest.exe' "`"$dll`""
+          # Panfrost on the emulated G52 at 11_0: the path through
+          # util_draw_indirect; nothing runs the jobs, pixels not checked.
+          $env:GALLIUM_DRIVER = 'panfrost'
+          $env:MALIKM_FAKE = '2'
+          $env:D3D10UMD_UMDFL11 = '1'
+          $r['panfrost'] = Run-Ind 'panfrost' 'msedge.exe' "`"$dll`" nocheck --type=gpu-process"
+          Remove-Item Env:MALIKM_FAKE, Env:D3D10UMD_UMDFL11, Env:D3D10UMD_UMDDDI, Env:GALLIUM_DRIVER, Env:D3D10UMD_KMT_WDDM
+          Remove-Item -Recurse -Force C:\mali\log
+
+          $t = @{}; $u = @{}
+          foreach ($k in $r.Keys) {
+            $t[$k] = (Get-Content "ind-$k.txt" -ErrorAction SilentlyContinue) -join "`n"
+            $u[$k] = (Get-Content "ind-$k-umd.txt" -ErrorAction SilentlyContinue) -join "`n"
+          }
+          if ($r['warp'] -ne 0) { throw "indirecttest on WARP failed ($($r['warp'])): the test's expectations are wrong" }
+          foreach ($k in 'fl11', 'fl11cpu', 'panfrost') {
+            if ($r[$k] -ne 0 -or $t[$k] -notmatch '(?m)^done') { throw "indirecttest ${k} failed ($($r[$k]))" }
+            if ($t[$k] -notmatch 'feature level 11_0') { throw "indirecttest ${k}: not at 11_0" }
+            if ($u[$k] -notmatch 'DrawInstancedIndirect: arguments at offset') { throw "indirecttest ${k}: the UMD's DrawInstancedIndirect was not reached" }
+            if ($u[$k] -notmatch 'DrawIndexedInstancedIndirect: arguments at offset') { throw "indirecttest ${k}: the UMD's DrawIndexedInstancedIndirect was not reached" }
+          }
+          if ($u['fl11cpu'] -notmatch 'arguments at offset \d+ of a \d+-byte buffer \(read here\)') { throw 'D3D10UMD_INDIRECT_CPU was not taken' }
+          foreach ($k in 'video', 'd3d10') {
+            if ($r[$k] -ne 3 -or $t[$k] -notmatch 'feature level 10_1') { throw "indirecttest ${k}: expected 10_1 refusing the arguments buffer, exit 3 ($($r[$k]))" }
+          }
+          if ($u['fl11'] -match '\(read here\)') { throw 'without D3D10UMD_INDIRECT_CPU every draw was read by the frontend' }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: indirecttest-arm64
+          path: |
+            ind/indirecttest.exe
+            ind-*.txt
+            ind-*.err
 
       - name: The runtime's view of the multisample answers (d3dprobe, MALIKM_FAKE)
         timeout-minutes: 10
