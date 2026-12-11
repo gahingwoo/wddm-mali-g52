@@ -1,0 +1,154 @@
+diff --git a/src/panfrost/lib/kmod/panthor_kmod.c b/src/panfrost/lib/kmod/panthor_kmod.c
+index f033718..35d3eec 100644
+--- a/src/panfrost/lib/kmod/panthor_kmod.c
++++ b/src/panfrost/lib/kmod/panthor_kmod.c
+@@ -25,6 +25,7 @@
+ 
+ #include "pan_kmod_backend.h"
+ #include "pan_props.h"
++#include "panthor_kmod.h"
+ 
+ /* Maximum kmod BO label length, including NUL-terminator */
+ #define PANTHOR_BO_LABEL_MAXLEN 4096
+@@ -48,6 +49,10 @@ struct panthor_kmod_va_collect {
+ struct panthor_kmod_vm {
+    struct pan_kmod_vm base;
+ 
++   /* PAN_KMOD_VM_FLAG_AUTO_VA, with the kernel choosing the VAs
++    * (DRM_CAP_PANTHOR_KMD_VA). The auto_va heap is then unused. */
++   bool kmd_va;
++
+    /* Fields used for auto-VA management. Since the kernel doesn't do it for
+     * us, we need to deal with the VA allocation ourselves.
+     */
+@@ -83,6 +88,9 @@ struct panthor_kmod_dev {
+    /* Userspace mapping of the LATEST_FLUSH_ID register page. */
+    uint32_t *flush_id;
+ 
++   /* The kernel assigns GPU VAs (DRM_CAP_PANTHOR_KMD_VA). */
++   bool kmd_va;
++
+    /* Cached device properties. Filled at device creation time. */
+    struct {
+       struct drm_panthor_gpu_info gpu;
+@@ -320,6 +328,10 @@ panthor_kmod_dev_create(int fd, uint32_t flags,
+ 
+    assert(!ret);
+ 
++   uint64_t kmd_va = 0;
++   panthor_dev->kmd_va =
++      drmGetCap(fd, DRM_CAP_PANTHOR_KMD_VA, &kmd_va) == 0 && kmd_va == 1;
++
+    pan_kmod_dev_init(&panthor_dev->base, fd, flags, drv_info, &panthor_kmod_ops,
+                      allocator);
+    panthor_dev_query_props(panthor_dev);
+@@ -818,6 +830,8 @@ panthor_kmod_vm_create(struct pan_kmod_dev *dev, uint32_t flags,
+    }
+ 
+    if (flags & PAN_KMOD_VM_FLAG_AUTO_VA) {
++      panthor_vm->kmd_va =
++         container_of(dev, struct panthor_kmod_dev, base)->kmd_va;
+       simple_mtx_init(&panthor_vm->auto_va.lock, mtx_plain);
+       list_inithead(&panthor_vm->auto_va.gc_list);
+       util_vma_heap_init(&panthor_vm->auto_va.heap, user_va_start,
+@@ -966,6 +980,8 @@ panthor_kmod_vm_bind(struct pan_kmod_vm *vm, enum pan_kmod_vm_op_mode mode,
+    bool async = mode == PAN_KMOD_VM_OP_MODE_ASYNC ||
+                 mode == PAN_KMOD_VM_OP_MODE_DEFER_TO_NEXT_IDLE_POINT;
+    bool auto_va = vm->flags & PAN_KMOD_VM_FLAG_AUTO_VA;
++   /* The kernel picks and frees the VAs: nothing to allocate or collect. */
++   bool kmd_va = panthor_vm->kmd_va;
+    bool track_activity = vm->flags & PAN_KMOD_VM_FLAG_TRACK_ACTIVITY;
+    struct panthor_kmod_va_collect *cur_va_collect = NULL;
+    struct list_head va_collect_list;
+@@ -1012,8 +1028,8 @@ panthor_kmod_vm_bind(struct pan_kmod_vm *vm, enum pan_kmod_vm_op_mode mode,
+       /* If auto-VA is used, for any asynchronous unmap operation, we need
+        * to register a VA collection node and add it to the GC list.
+        */
+-      if (auto_va && async && ops[i].type == PAN_KMOD_VM_OP_TYPE_UNMAP &&
+-          ops[i].va.size)
++      if (auto_va && !kmd_va && async &&
++          ops[i].type == PAN_KMOD_VM_OP_TYPE_UNMAP && ops[i].va.size)
+          va_collect_cnt++;
+ 
+       syncop_cnt += ops[i].signal.count + ops[i].wait.count;
+@@ -1109,7 +1125,7 @@ panthor_kmod_vm_bind(struct pan_kmod_vm *vm, enum pan_kmod_vm_op_mode mode,
+             .timeline_value = vm_orig_sync_point,
+          };
+ 
+-         if (auto_va && ops[i].type == PAN_KMOD_VM_OP_TYPE_UNMAP &&
++         if (auto_va && !kmd_va && ops[i].type == PAN_KMOD_VM_OP_TYPE_UNMAP &&
+              ops[i].va.size) {
+             struct panthor_kmod_va_collect *va_collect = cur_va_collect;
+ 
+@@ -1147,7 +1163,12 @@ panthor_kmod_vm_bind(struct pan_kmod_vm *vm, enum pan_kmod_vm_op_mode mode,
+             bind_ops[i].bo_offset = ops[i].map.bo_offset;
+          }
+ 
+-         if (ops[i].va.start == PAN_KMOD_VM_MAP_AUTO_VA) {
++         if (ops[i].va.start == PAN_KMOD_VM_MAP_AUTO_VA && kmd_va) {
++            /* In: the alignment. Out: the VA the kernel chose. */
++            bind_ops[i].va =
++               pan_choose_gpu_va_alignment(vm, bind_ops[i].size);
++            bind_ops[i].flags |= DRM_PANTHOR_VM_BIND_OP_MAP_KMD_VA;
++         } else if (ops[i].va.start == PAN_KMOD_VM_MAP_AUTO_VA) {
+             bind_ops[i].va =
+                panthor_kmod_vm_alloc_va(panthor_vm, bind_ops[i].size);
+             if (!bind_ops[i].va) {
+@@ -1209,14 +1230,14 @@ out_update_vas:
+           ops[i].va.start == PAN_KMOD_VM_MAP_AUTO_VA) {
+          if (!ret) {
+             ops[i].va.start = bind_ops[i].va;
+-         } else if (bind_ops[i].va != 0) {
++         } else if (bind_ops[i].va != 0 && !kmd_va) {
+             panthor_kmod_vm_free_va(panthor_vm, bind_ops[i].va,
+                                     bind_ops[i].size);
+          }
+       }
+ 
+-      if (ops[i].type == PAN_KMOD_VM_OP_TYPE_UNMAP && auto_va && !async &&
+-          !ret) {
++      if (ops[i].type == PAN_KMOD_VM_OP_TYPE_UNMAP && auto_va && !kmd_va &&
++          !async && !ret) {
+          panthor_kmod_vm_free_va(panthor_vm, bind_ops[i].va, bind_ops[i].size);
+       }
+    }
+diff --git a/src/panfrost/lib/kmod/panthor_kmod.h b/src/panfrost/lib/kmod/panthor_kmod.h
+index aaa2e6d..4592259 100644
+--- a/src/panfrost/lib/kmod/panthor_kmod.h
++++ b/src/panfrost/lib/kmod/panthor_kmod.h
+@@ -13,6 +13,35 @@ extern "C" {
+ 
+ struct drm_panthor_csif_info;
+ 
++/* Not in the Linux uAPI: GPU VAs assigned by the kernel driver.
++ *
++ * Linux panthor leaves the layout of a VM to userspace, and with
++ * PAN_KMOD_VM_FLAG_AUTO_VA this backend picks every VA itself from a
++ * util_vma_heap. That only works when the VM belongs to the process. A
++ * kernel driver that shares one GPU address space between processes (the
++ * Windows drivers of wddm-mali-g52, where the GPU MMU has one address space
++ * for user work), or that must place buffers where an OS memory manager
++ * says, has to choose the VA itself.
++ *
++ * Such a driver answers drmGetCap(DRM_CAP_PANTHOR_KMD_VA) with 1. The value
++ * is far from the generic DRM_CAP_* numbers; Linux returns EINVAL for it,
++ * so nothing changes there. Then, for a VM created with
++ * PAN_KMOD_VM_FLAG_AUTO_VA:
++ *
++ *  - a MAP whose VA is PAN_KMOD_VM_MAP_AUTO_VA goes to the kernel with
++ *    DRM_PANTHOR_VM_BIND_OP_MAP_KMD_VA set and the wanted alignment (a
++ *    power of two) in drm_panthor_vm_bind_op.va. The kernel writes the VA
++ *    it chose back into that field: with this flag the op array is in/out.
++ *    The VA is chosen when the ioctl runs, also for a deferred map, so
++ *    PAN_KMOD_VM_OP_MODE_ASYNC stays refused as with the userspace heap;
++ *  - an UNMAP gives the range back to the kernel, which frees it when the
++ *    unmap has executed, so no VA is collected here (no gc list);
++ *  - the util_vma_heap is not used.
++ *
++ * Everything else (explicit VAs, sparse maps, sync ops) is as on Linux. */
++#define DRM_CAP_PANTHOR_KMD_VA            0x4d4b0001
++#define DRM_PANTHOR_VM_BIND_OP_MAP_KMD_VA (1u << 27)
++
+ struct pan_kmod_bo;
+ struct pan_kmod_dev;
+ struct pan_kmod_vm;
