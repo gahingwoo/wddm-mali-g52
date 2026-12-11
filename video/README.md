@@ -14,10 +14,10 @@ board test are in [docs/VIDEO-DECODE.md](../docs/VIDEO-DECODE.md).
 - `vdec_kmd.h`: the escape (`MW_ESCAPE_VDEC_CALL`) and the check maliwddm
   makes of it (`drivers/maliwddm/vdecproxy.c`).
 - `vdpu383/`: copied unchanged from
-  [woa-rk3576](https://github.com/gahingwoo/woa-rk3576) at c89b79d (AV1
+  [woa-rockchip](https://github.com/gahingwoo/woa-rockchip) at c89b79d (AV1
   frame_refs[i].Index read as a slot; interface version 3, imports);
   `vdpu383_ioctl.h` and `vdpu383_check.h` (interface 4, sessions) at
-  41e5de1 (woa-rk3576 `drivers/video/vdpu383/lib`, `vdpu383_ioctl.h`, `vdpu383_check.h`
+  41e5de1 (woa-rockchip `drivers/video/vdpu383/lib`, `vdpu383_ioctl.h`, `vdpu383_check.h`
   and `vdpu383_import.h`:
   the driver maps buffers through the decoder's IOMMU by default, and with
   version 3 imports the pages of a maliwddm allocation for zero copy;
@@ -52,7 +52,7 @@ fa934aab5719c7271eab227328871a62f1f8f735fb50560fc46d5cdb4c362760  vdpu383_import
 ## Licences of the copied files
 
 Everything here is GPL-2.0-only as a whole. Code that came from elsewhere,
-and the licence option it is used under (as woa-rk3576's THIRD_PARTY.md
+and the licence option it is used under (as woa-rockchip's THIRD_PARTY.md
 states it):
 
 | File | From | Licence |
@@ -63,12 +63,12 @@ states it):
 | `lib/vdpu383_vp9_probs.c` (probability tables) | mainline Linux v4l2-vp9.c, Collabora (values from libvpx) | GPL-2.0 |
 | `lib/vdpu383_av1.c` (registers, global record, buffer handling) | ported from MPP hal_av1d_vdpu383.c, hal_av1d_com.c, codec/dec/av1 | Apache-2.0 OR MIT, used as MIT; the file GPL-2.0-only |
 | `lib/vdpu383_av1_cdf.c` (default CDFs) | MPP hal_av1d_com.c | Apache-2.0 OR MIT, used as MIT; the file GPL-2.0-only |
-| the rest of `lib/`, `vdpu383_ioctl.h`, `vdpu383_check.h` | written for woa-rk3576 | GPL-2.0-only |
+| the rest of `lib/`, `vdpu383_ioctl.h`, `vdpu383_check.h` | written for woa-rockchip | GPL-2.0-only |
 
 ## The parsers and test streams
 
 `tools/windows/vdectest/h264parse.*`, `hevcparse.*`, `vp9parse.*`,
-`av1parse.*` and `md5.*` are vdpu383test's (woa-rk3576
+`av1parse.*` and `md5.*` are vdpu383test's (woa-rockchip
 `tools/vdpu383test`, the same commit), with the include paths changed.
 
 Test streams in `tests/data`, FFmpeg's `testsrc` (FFmpeg 6.1.1), each
@@ -88,7 +88,7 @@ All made with `-f lavfi -i testsrc=size=WxH:rate=25 -frames:v N -pix_fmt yuv420p
 
 `tests/vdec-host/reglog.md5` holds, per test stream, the md5 of the
 register log vdpu383test writes with `tests/vdec-host/vdpu383test-reglog.patch`
-applied (woa-rk3576 a16bd9a):
+applied (woa-rockchip a16bd9a):
 
     vdpu383test --null decode tests/data/STREAM --dxva-only [--av1-synth 1] --reglog log.txt
 

@@ -22,10 +22,10 @@ device only on a D3D11.1 device interface, so the UMD has one:
   NV12 plane views (0079, V4), HEVC, VP9 and AV1 (0081), zero copy
   (0082; with shader resource binding, 0083).
 - The backend is `video/vdec.c` ([video/README.md](../video/README.md)),
-  using the VDPU383 register builders from woa-rk3576 copied into
+  using the VDPU383 register builders from woa-rockchip copied into
   `video/`. The decoder needs firmware device `ACPI\RKCP0383`
   (edk2-rk3576, setup option *Video Decoder (VDPU383)*, `AcpiVdec`, off
-  by default) and vdpu383.sys from woa-rk3576.
+  by default) and vdpu383.sys from woa-rockchip.
 - NV12 is one R8 texture of 1.5 times the height: luma rows then chroma
   rows at one pitch, which is also the VDPU383's own layout. With
   `BIND_SHADER_RESOURCE` it also gets R8 and R8G8 plane textures that
@@ -122,7 +122,7 @@ in software.
 
 ## 5. Board test: install, H.264, V4
 
-Inputs: firmware with the decoder on; vdpu383.sys from woa-rk3576
+Inputs: firmware with the decoder on; vdpu383.sys from woa-rockchip
 (artifact `woa-drivers-signed-arm64`, folder `vdpu383`); the maliwddm
 package `wddm-mali-g52-driver-arm64`; `vdectest-arm64` from the Mesa
 workflow (vdectest.exe, `testsrc-*` streams, `codec-conformance.ps1`);
@@ -201,7 +201,7 @@ Big Buck Bunny 1080p30 H.264,
 
 ## 7. Board test: HEVC, VP9, AV1
 
-After section 5's install, with vdpu383.sys from woa-rk3576 `main`
+After section 5's install, with vdpu383.sys from woa-rockchip `main`
 (`Iommu` 1 by default) and the kits
 `woa-vdpu383-hevc-2026-11-25`, `woa-vdpu383-vp9-2026-11-25`,
 `woa-vdpu383-av1-2026-11-25` (streams and FFmpeg 6.1.1 references).
@@ -230,7 +230,7 @@ After section 5's install, with vdpu383.sys from woa-rk3576 `main`
 ## 8. Zero copy (V3b)
 
 On by default with `UmdVideo` on (`UmdVideoZeroCopy` 1). Needs
-vdpu383.sys with interface version 3 (woa-rk3576 `vdpu383-import`;
+vdpu383.sys with interface version 3 (woa-rockchip `vdpu383-import`;
 `vdpu383test info` prints an `imports` line). With an older vdpu383.sys
 (interface 2) the UMD sees no imports and copies. CI only.
 

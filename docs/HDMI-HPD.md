@@ -207,7 +207,7 @@ hive loaded (`reg load`).
 - Windows' boot animation looks squashed on a 2560x1440 primary after a
   mode set on a DSI boot: it is drawn at the panel's aspect. It ends when
   DWM takes over; the driver scales nothing there.
-- The audio driver (woa-rk3576) is not told about hot-plug and has no
+- The audio driver (woa-rockchip) is not told about hot-plug and has no
   jack state, so Windows shows the HDMI endpoint with or without a
   monitor. The controller keeps the firmware's format (I2S from SAI6, 2 ch,
   48 kHz, 24-bit in 32-bit slots, N 6144, CTS from the TMDS rate), so ACR

@@ -1,10 +1,10 @@
-# wddm-mali-g52
+# wddm-mali
 
 A Windows (WDDM) driver for the Arm Mali-G52 GPU in the Rockchip RK3576.
 The user-mode half is Mesa's Panfrost under Mesa's D3D10 frontend, with
 [our patches](mesa-patches/). The kernel-mode half, `maliwddm`, is new and
 owns the display as well. Windows on RK3576 boards
-([woa-rk3576](https://github.com/gahingwoo/woa-rk3576)) otherwise draws its
+([woa-rockchip](https://github.com/gahingwoo/woa-rockchip)) otherwise draws its
 desktop on the CPU.
 
 ![FurMark through the OpenGL driver, the WDDM adapter's properties, and dxdiag](docs/imgs/tspi3m-2026-11-24-furmark-adapter.webp)
@@ -52,7 +52,7 @@ Needs Windows 11 23H2 on ARM64, test signing on (Secure Boot off), and
 or later, which powers the GPU and describes it in ACPI as `RKCP7402`.
 
 The driver is in the driver package of
-[woa-rk3576 0.5.0](https://github.com/gahingwoo/woa-rk3576/releases/tag/0.5.0)
+[woa-rockchip 0.5.0](https://github.com/gahingwoo/woa-rockchip/releases/tag/0.5.0)
 (`rk3576-drivers-arm64-0.5.0.zip`, `install.cmd /online <board>`). Edge and
 Chrome need no extra switch. CI's `wddm-mali-g52-driver-arm64` artifact is
 the newest untested build; the steps are in

@@ -176,7 +176,7 @@ sends each vdpu383.sys call as the private escape `MW_ESCAPE_VDEC_CALL`
 (`video/vdec_kmd.h`). maliwddm (`drivers/maliwddm/vdecproxy.c`) checks it
 (only allocate, free, import, run and information, exact sizes, a decode's
 flags and wait bounded) and makes the call in a session of vdpu383.sys it
-opened from kernel mode for that device. vdpu383.sys (woa-rk3576
+opened from kernel mode for that device. vdpu383.sys (woa-rockchip
 `c2-decode-via-kmd`, interface 4, its README "Sessions"):
 
 - checks every address register against the session's own buffers and
@@ -201,13 +201,13 @@ and vdpu383.sys with the drivers' own checks (same register files), zero
 copy with an eviction, then refuses: an address outside the process's
 buffers (also with `VDPU383_RUN_NO_ADDR_CHECK`), another process's
 buffers, export and free, calls a session may not make, and the process's
-buffers after it exits. woa-rk3576's `vdpu383test --null sessiontest` and
+buffers after it exits. woa-rockchip's `vdpu383test --null sessiontest` and
 `--session` runs over its vector lists do the same for the driver.
 
 ### C2 board test
 
 Inputs: maliwddm package and `vdectest-arm64` (vdectest.exe, vdec-bench.ps1)
-from `c2-decode-via-kmd`; `woa-drivers-signed-arm64` from woa-rk3576's
+from `c2-decode-via-kmd`; `woa-drivers-signed-arm64` from woa-rockchip's
 WinPE run of `c2-decode-via-kmd` (vdpu383.sys, vdpu383test.exe); the clips
 of 2026-11-26 (`C:\mali\zc1126`, `C:\mali\edgehw`).
 

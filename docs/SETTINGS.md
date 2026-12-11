@@ -58,7 +58,7 @@ A change needs a full restart. Details in
 | `UmdVideoZeroCopy` | 1 | The decoder writes into the application's texture. 0: copy every picture. |
 | `UmdVideoKmd` | 1 | The decoder's calls go through maliwddm ([CHROMIUM-VIDEO.md](CHROMIUM-VIDEO.md), C2): no process opens `\\.\VDPU383`. 0: the UMD opens it itself, which needs vdpu383.sys's `UserAccess`. |
 
-The decoder driver `vdpu383.sys` (woa-rk3576) has its own key,
+The decoder driver `vdpu383.sys` (woa-rockchip) has its own key,
 `HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\RKCP0383\0\Device Parameters`:
 `UserAccess` 0 (leave it: players go through maliwddm; 1: desktop processes
 may open `\\.\VDPU383`, 2: also low-integrity and app-container processes,

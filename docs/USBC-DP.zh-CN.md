@@ -45,7 +45,7 @@ DW DP 控制器 DP0 0x27E40000 (PD_VO1) <-- VOP2 VP1 (DP0_IF_CTRL 0x18C)
 | 方案 | 需要什么 | 结论 |
 |---|---|---|
 | UCSI（`UcmUcsiCx` + `UcmUcsiAcpiClient`） | 一个 PPM：在 EC 上跑 PD 和 alt mode 的固件。我们没有 EC；放在另一个 Windows 驱动里的 PPM 照样要装下整套 PD 协议栈，而且 UCSI 仍然没有把 HPD 交给显示驱动的通路 | 否 |
-| `UcmTcpciCx` 客户端 | 微软的软件 PD 策略引擎，带 DisplayPort alt mode 事件（`IOCTL_UCMTCPCI_PORT_CONTROLLER_DISPLAYPORT_CONFIGURED`、`..._HPD_STATUS_CHANGED`），接口按 TCPCI 设计。FUSB302 不是 TCPCI（寄存器表和 FIFO token 都是自己的；Linux 也把 `fusb302.c` 和 `tcpci.c` 分开），所以客户端要把 TCPCI 语义映射到它上面。需要 woa-rk3576 的 I2C（`rk3xi2c`）和 GPIO（`rk3xgpio`）驱动以及 FUSB302 的 ACPI 设备；TaishanPi 上固件的 RTC 运行时服务也在用 I2C2 | 做**热插拔**的正路；第二阶段 |
+| `UcmTcpciCx` 客户端 | 微软的软件 PD 策略引擎，带 DisplayPort alt mode 事件（`IOCTL_UCMTCPCI_PORT_CONTROLLER_DISPLAYPORT_CONFIGURED`、`..._HPD_STATUS_CHANGED`），接口按 TCPCI 设计。FUSB302 不是 TCPCI（寄存器表和 FIFO token 都是自己的；Linux 也把 `fusb302.c` 和 `tcpci.c` 分开），所以客户端要把 TCPCI 语义映射到它上面。需要 woa-rockchip 的 I2C（`rk3xi2c`）和 GPIO（`rk3xgpio`）驱动以及 FUSB302 的 ACPI 设备；TaishanPi 上固件的 RTC 运行时服务也在用 I2C2 | 做**热插拔**的正路；第二阶段 |
 | 自己写 KMDF 驱动（UcmCx 客户端或普通驱动） | 在 Windows 里自带 PD 和 alt mode 协议栈 | 代价等于固件那份再加上 Windows 的各种接口；只有在 23H2 arm64 上 UcmTcpciCx 不存在或不能用时才考虑 |
 | **固件在开机时进入 Alt Mode** | 在 UEFI 里、ExitBootServices 时做一次 PD 合约和 VDM；Windows 看到的是一个线上已经有接收端的 DP 控制器 | **第一阶段选这个**：实现"开机前插好就有画面"最省事的路 |
 
