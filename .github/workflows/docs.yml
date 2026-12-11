@@ -2,7 +2,7 @@ name: docs
 
 # tools/check-docs: relative links to missing files, repository paths in
 # backticks that do not exist, em and en dashes.  The same script runs in
-# edk2-rk3576, maskrom-studio and woa-rk3576.
+# edk2-rk3576, maskrom-studio and woa-rockchip.
 
 on:
   push:
