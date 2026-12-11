@@ -1609,7 +1609,7 @@ jobs:
     # every genxml descriptor and CS instruction packed, unpacked and printed
     # (tests/valhall-pack/gen.py), a command stream built with cs_builder.h
     # (tests/valhall-pack/cs.c), and the libpan kernels compiled for v10 by
-    # panfrost_compile (v7, the G52's, as a control).
+    # panfrost_compile, and for v7 (the G52's).
     name: Valhall encodings, GCC reference (Linux)
     needs: libpan-spirv
     runs-on: ubuntu-24.04
@@ -1799,12 +1799,13 @@ jobs:
           # The kernels: the GPU binaries byte for byte. Each is preceded
           # by the compiler's own copy of struct pan_shader_info, which only
           # the same build reads back, so that part may differ.
-          python tests\valhall-pack\libpan_cmp.py gcc\libpan_shaders_v10.c abi\libpan_shaders_v10.c
-          if ($LASTEXITCODE) { $bad += 'libpan_shaders_v10.c' }
-          # v7 (the G52's Bifrost compiler) is only reported: two of its
-          # kernels came out different on 2026-12-11, see the job log.
-          python tests\valhall-pack\libpan_cmp.py gcc\libpan_shaders_v7.c abi\libpan_shaders_v7.c
-          $global:LASTEXITCODE = 0
+          # v7 too: its two indirect draw helpers spilled differently
+          # until mesa-patches/0096 (equal next-use distances were left in
+          # the order of the C library's qsort, glibc's or the UCRT's).
+          foreach ($v in 10, 7) {
+            python tests\valhall-pack\libpan_cmp.py gcc\libpan_shaders_v$v.c abi\libpan_shaders_v$v.c
+            if ($LASTEXITCODE) { $bad += "libpan_shaders_v$v.c" }
+          }
           Get-Content abi\pack.txt -Tail 1
           Get-Content abi\cs.txt -Tail 1
           if ($bad) { throw "clang-cl's encodings differ from GCC's: $($bad -join ', ')" }
