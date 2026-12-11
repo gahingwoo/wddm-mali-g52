@@ -713,8 +713,9 @@ jobs:
           # against the same draws made directly, pixels compared. The
           # runtime reaches the UMD's indirect entry points only on the
           # D3D11.1 interface: Chromium's GPU process with UmdReportFL11
-          # (11_0), checked, and the processes UmdVideo names (10_1) and
-          # every other process (D3D10.1 DDI), printed for the record.
+          # (11_0), checked. At 10_1 (the processes UmdVideo names, and
+          # the D3D10.1 DDI) the runtime refuses the arguments buffer
+          # (E_INVALIDARG): exit 3, checked so a change shows.
           $dll = (Resolve-Path out\libgallium_d3d10.dll).Path
           New-Item -ItemType Directory -Force ind | Out-Null
           cl /nologo /W3 /O2 /EHsc /MD tools\windows\indirecttest.cpp /Fe:ind\indirecttest.exe
@@ -747,8 +748,7 @@ jobs:
           $env:D3D10UMD_INDIRECT_CPU = '1'
           $r['fl11cpu'] = Run-Ind 'fl11cpu' 'msedge.exe' "`"$dll`" --type=gpu-process"
           Remove-Item Env:D3D10UMD_INDIRECT_CPU, Env:D3D10UMD_UMDFL11
-          # For the record: UmdVideo's D3D11.1 device at 10_1, and the
-          # D3D10.1 DDI.
+          # UmdVideo's D3D11.1 device at 10_1, and the D3D10.1 DDI.
           $env:D3D10UMD_UMDVIDEO = '1'
           $r['video'] = Run-Ind 'video' 'mpv.exe' "`"$dll`""
           Remove-Item Env:D3D10UMD_UMDVIDEO
@@ -775,6 +775,9 @@ jobs:
             if ($u[$k] -notmatch 'DrawIndexedInstancedIndirect: arguments at offset') { throw "indirecttest ${k}: the UMD's DrawIndexedInstancedIndirect was not reached" }
           }
           if ($u['fl11cpu'] -notmatch 'arguments at offset \d+ of a \d+-byte buffer \(read here\)') { throw 'D3D10UMD_INDIRECT_CPU was not taken' }
+          foreach ($k in 'video', 'd3d10') {
+            if ($r[$k] -ne 3 -or $t[$k] -notmatch 'feature level 10_1') { throw "indirecttest ${k}: expected 10_1 refusing the arguments buffer, exit 3 ($($r[$k]))" }
+          }
           if ($u['fl11'] -match '\(read here\)') { throw 'without D3D10UMD_INDIRECT_CPU every draw was read by the frontend' }
 
       - uses: actions/upload-artifact@v4
