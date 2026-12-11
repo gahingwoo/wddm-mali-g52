@@ -175,3 +175,4 @@ typedef struct _MALIKM_SYNCOBJ_SEQ {
 #define MK_ETIME        62
 #define MK_ENOSYS       38
 #define MK_ETIMEDOUT    110
+#define MK_ECANCELED    125

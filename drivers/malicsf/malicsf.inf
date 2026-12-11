@@ -1,0 +1,62 @@
+;
+; malicsf.inf - milestone M3: the Mali-G610 kernel driver Mesa's Panfrost
+; (Panthor uAPI) talks to through \\.\MaliG52, on RK3588 (TaishanPi 4M).
+; Binds ACPI\RKCP7410, the device g610probe binds: remove g610probe first
+; (pnputil /delete-driver <oemN.inf> /uninstall).
+; Not shipped with mali_csffw.bin: copy arch10.8/mali_csffw.bin from
+; linux-firmware to %SystemRoot%\System32\drivers first (see README.md).
+;
+; SPDX-License-Identifier: GPL-2.0
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider    = %ProviderName%
+DriverVer   = ; set by stampinf during build
+CatalogFile = malicsf.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+malicsf.sys = 1
+
+[Manufacturer]
+%ProviderName% = Standard,NTARM64.10.0...16299
+
+[Standard.NTARM64.10.0...16299]
+%CSF.DeviceDesc% = CSF_Inst,ACPI\RKCP7410
+
+[CSF_Inst.NT]
+CopyFiles = CSF_CopyFiles
+
+[CSF_CopyFiles]
+malicsf.sys
+
+[CSF_Inst.NT.Services]
+AddService = malicsf,0x00000002,CSF_Service
+
+[CSF_Service]
+DisplayName   = %CSF.SvcDesc%
+ServiceType   = 1 ; SERVICE_KERNEL_DRIVER
+StartType     = 3 ; SERVICE_DEMAND_START
+ErrorControl  = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\malicsf.sys
+
+[CSF_Inst.NT.Wdf]
+KmdfService = malicsf, CSF_wdfsect
+
+[CSF_wdfsect]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+ProviderName    = "wddm-mali-g52"
+DiskName        = "Mali-G610 kernel driver"
+CSF.DeviceDesc  = "Arm Mali-G610 (Panthor uAPI)"
+CSF.SvcDesc     = "Arm Mali-G610 kernel driver"
