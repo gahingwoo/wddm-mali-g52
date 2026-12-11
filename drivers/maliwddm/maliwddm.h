@@ -844,6 +844,14 @@ struct _MW_ADAPTER {
     ULONG VdecKmdLastStatus, VdecKmdLastPid;
 };
 
+/* What GPU0's SoC allows (../common/malisoc.h): the RK3576's display
+ * hardware, its GPU clock and temperature, its video decoder. The SoC is
+ * known from AddDevice on; an adapter without one never exists. */
+static __inline BOOLEAN MwSocHas(const MW_ADAPTER *A, ULONG Cap)
+{
+    return MkSocHas(A->Gpu.Soc, Cap);
+}
+
 /* The picture's size in the framebuffer: the firmware's, unless the window
  * is scaling a smaller source mode up (MwScanScale). Any IRQL. */
 static __inline UINT MwScrW(const MW_ADAPTER *A)
@@ -962,6 +970,7 @@ DXGKDDI_CONTROLINTERRUPT MwControlInterrupt;
 DXGKDDI_GETSCANLINE MwGetScanLine;
 BOOLEAN MwJobInterrupt(MW_ADAPTER *A);    /* from the ISR, at DIRQL */
 ULONG MwSetting(MW_ADAPTER *A, PCWSTR Name, ULONG Default);
+ULONG MwUmdVideo(MW_ADAPTER *A);     /* adapter.c: UmdVideo, 0 without the VDPU383 */
 /* adapter.c: the GPU's temperature (hotter TSADC channel, 0 = no reading)
  * and clock (Hz, 0 = not known) now; pcw.c: the "RK3576 GPU" counters. */
 int MwGpuTempMilliC(MW_ADAPTER *A, long *MilliC);

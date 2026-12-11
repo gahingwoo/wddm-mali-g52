@@ -731,7 +731,7 @@ void MwProbeStart(MW_ADAPTER *A)
     KeepLastBoot(A);
     if (MwProbeUart != 0 && Uart == NULL) {
         PHYSICAL_ADDRESS pa;
-        pa.QuadPart = MwProbeUartBase;
+        pa.QuadPart = (LONGLONG)(MwProbeUartBase != 0 ? MwProbeUartBase : A->Gpu.Soc->DebugUartPa);
         Uart = (volatile ULONG *)MmMapIoSpaceEx(pa, 0x100, PAGE_READWRITE | PAGE_NOCACHE);
     }
     w = (MW_WATCHDOG *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*w), MW_TAG);

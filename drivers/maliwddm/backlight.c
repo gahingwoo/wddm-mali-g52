@@ -317,6 +317,9 @@ BOOLEAN MwBacklightPresent(MW_ADAPTER *A)
     PHYSICAL_ADDRESS pa;
     ULONG len = 0;
 
+    /* The channel is the RK3576's PWM v4 (malisoc.h). */
+    if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY))
+        return FALSE;
     return BlFindResource(A, &pa, &len);
 }
 
@@ -338,7 +341,7 @@ void MwBacklightStart(MW_ADAPTER *A)
     A->BlSmooth = TRUE;
     A->BlTick = BL_RAMP_TICKS;
 
-    if (!BlFindResource(A, &pa, &len)) {
+    if (!MwBacklightPresent(A) || !BlFindResource(A, &pa, &len)) {
         MwLog(A, L"Backlight", 0);
         return;
     }

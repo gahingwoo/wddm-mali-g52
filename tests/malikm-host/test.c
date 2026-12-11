@@ -7,6 +7,7 @@
  * shows up here rather than as a bugcheck on the board.
  */
 #include <stdio.h>
+#include <unistd.h>
 #include "mock/ntddk.h"
 #include "../../drivers/malikm/malikm.h"
 #include "sim.h"
@@ -257,12 +258,21 @@ static void o_queue_empty(const void *ctx, ULONG fence)
 
 #define SEC 1000000000LL
 
-int main(void)
+/* The whole of it on one SoC's GPU: EvtDeviceAdd and PrepareHardware as
+ * the driver does them, then every check. The RK3576 run is the test as it
+ * was before the SoC table, with the same expectations. */
+static void suite(const MK_SOC *soc)
 {
     int r;
+    ULONG shaders = soc->Id == MK_SOC_RK3566 ? 0x1 : 0x7;
+    int maps0, reads0;
 
-    /* What EvtDeviceAdd and PrepareHardware set up. */
-    sim_reset();
+    printf("== %ls (%ls)\n", soc->Name, soc->Hid);
+    memset(&dev, 0, sizeof(dev));
+    memset(&file, 0, sizeof(file));
+    sim_reset_soc(soc->Id);
+    mock_log_reset();
+    dev.Gpu.Soc = soc;
     dev.Gpu.Regs = sim_regs;
     dev.Gpu.RegsLength = sizeof(sim_regs);
     ExInitializeFastMutex(&dev.Lock);
@@ -274,7 +284,21 @@ int main(void)
     KeInitializeEvent(&dev.ProgressEvent, NotificationEvent, FALSE);
     InitializeListHead(&file.Mappings);
     CHECK(MkMmuInit(&dev.Gpu) == STATUS_SUCCESS, "MmuInit");
+    maps0 = mock_maps;
+    reads0 = mock_reads;
     CHECK(MkGpuInit(&dev.Gpu) == STATUS_SUCCESS, "GpuInit");
+    /* Power-up looked at this SoC's PMU and nothing else: one page, read
+     * at its PD_GPU status and bus idle registers (malisoc.c's row; for
+     * the RK3576 the page and the two reads it always made). */
+    CHECK(mock_maps == maps0 + 1 && mock_map_pa[maps0] == soc->PmuPa, "maps %d, first 0x%llx",
+          mock_maps - maps0, (unsigned long long)mock_map_pa[maps0]);
+    if (soc->Id == MK_SOC_RK3576)
+        CHECK(mock_reads == reads0 + 2 && mock_read_pa[reads0] == 0x27380230ull &&
+              mock_read_pa[reads0 + 1] == 0x27380120ull, "RK3576 PMU reads %d", mock_reads - reads0);
+    else
+        CHECK(mock_reads == reads0 + 3 && mock_read_pa[reads0] == 0xFDD90098ull &&
+              mock_read_pa[reads0 + 1] == 0xFDD90060ull && mock_read_pa[reads0 + 2] == 0xFDD90068ull,
+              "RK3566 PMU reads %d", mock_reads - reads0);
     CHECK(dev.Gpu.Ready, "not ready");
     CHECK(MkWorkerStart(&dev) == STATUS_SUCCESS, "WorkerStart");
     CHECK(sim.as_updates == 1, "AS0 programmed %u times", sim.as_updates);
@@ -282,7 +306,7 @@ int main(void)
     /* GET_PARAM, as Linux reports this G52. */
     CHECK(param(0, &r) == 0x7402 && r == 0, "prod id");
     CHECK(param(1, &r) == 0x1000, "revision");
-    CHECK(param(2, &r) == 0x7, "shader present");
+    CHECK(param(2, &r) == shaders, "shader present");
     CHECK(param(12, &r) == 0x2823, "mmu features");
     CHECK(param(38, &r) == 1, "core groups");
     param(41, &r);
@@ -363,7 +387,17 @@ int main(void)
         CHECK(!IsListEmpty(&dev.Zombies), "BO freed while a queued job uses it");
         CHECK(sync_wait(sx, 2 * SEC, 1) == 0, "zombie job wait");
         sim_delay_us = 0;
-        CHECK(IsListEmpty(&dev.Zombies), "zombie never reaped");
+        /* The worker publishes the fence, then reaps (gpu.c Complete):
+         * give it the moment in between. */
+        BOOLEAN empty = FALSE;
+        for (int i = 0; i < 200 && !empty; i++) {
+            ExAcquireFastMutex(&dev.Lock);
+            empty = IsListEmpty(&dev.Zombies);
+            ExReleaseFastMutex(&dev.Lock);
+            if (!empty)
+                usleep(1000);
+        }
+        CHECK(empty, "zombie never reaped");
     }
 
     /* A job that faults: the driver times out, resets, and carries on. */
@@ -609,8 +643,97 @@ int main(void)
     CHECK(sim.heap_corrupt == 0, "tiles read another batch's heap %u", sim.heap_corrupt);
     CHECK(sim.stale_starts == 0, "chains skipped a needed start flush %u", sim.stale_starts);
 
-    printf("%d checks, %d failed; jobs %u/%u, writes %u, MMU flushes %u, resets %u -> %s\n",
-           checks, fails, sim.jobs[0], sim.jobs[1], sim.writes, sim.flushes, sim.resets,
-           fails ? "FAIL" : "PASS");
+    /* Nothing of the other SoC was ever mapped: on the RK3566 no 0x27xxxxxx
+     * page (DRAM there), on the RK3576 no 0xFDxxxxxx one. */
+    for (int i = 0; i < mock_maps; i++)
+        CHECK(mock_map_pa[i] == soc->PmuPa, "mapped 0x%llx on %ls", (unsigned long long)mock_map_pa[i], soc->Name);
+    printf("%ls: jobs %u/%u, writes %u, MMU flushes %u, resets %u\n", soc->Name,
+           sim.jobs[0], sim.jobs[1], sim.writes, sim.flushes, sim.resets);
+}
+
+static const wchar_t ids3566[] = L"ACPI\\VEN_RKCP&DEV_6402\0ACPI\\RKCP6402\0*RKCP6402\0";
+static const wchar_t ids3576[] = L"ACPI\\RKCP7402\0*RKCP7402\0";
+static const wchar_t idsOther[] = L"ACPI\\RKCP7403\0*RKCP7403\0";
+static const wchar_t idsLong[] = L"ACPI\\RKCP64020\0ACPI\\XRKCP6402\0";
+
+/* The table, and refusing what it does not know before touching anything. */
+static void socs(void)
+{
+    const MK_SOC *a = MkSocById(MK_SOC_RK3576), *b = MkSocById(MK_SOC_RK3566);
+    int maps0;
+
+    printf("== the SoC table\n");
+    CHECK(a && b && a != b, "rows");
+    CHECK(MkSocByHardwareIds(ids3566, sizeof(ids3566)) == b, "RKCP6402 is the RK3566");
+    CHECK(MkSocByHardwareIds(ids3576, sizeof(ids3576)) == a, "RKCP7402 is the RK3576");
+    CHECK(MkSocByHardwareIds(idsOther, sizeof(idsOther)) == NULL, "RKCP7403 is no GPU");
+    CHECK(MkSocByHardwareIds(idsLong, sizeof(idsLong)) == NULL, "no prefix or suffix match");
+    CHECK(MkSocByHardwareIds(L"acpi\\rkcp6402\0", sizeof(L"acpi\\rkcp6402\0")) == b, "case");
+    mock_hwids = ids3566;
+    mock_hwids_bytes = sizeof(ids3566);
+    CHECK(MkSocFromPdo((PDEVICE_OBJECT)1) == b, "from the PDO");
+    mock_hwids = NULL;
+    CHECK(MkSocFromPdo((PDEVICE_OBJECT)1) == NULL, "no hardware ID");
+
+    /* mainline: gpu@fde60000 size 0x4000, GIC_SPI 40/41/39; rk3576 gpu@27800000. */
+    CHECK(b->GpuPa == 0xFDE60000ull && b->GpuSize == 0x4000, "RK3566 GPU block");
+    CHECK(b->Gsiv[0] == 40 + 32 && b->Gsiv[1] == 41 + 32 && b->Gsiv[2] == 39 + 32, "RK3566 GSIVs");
+    CHECK(MkSocGpuRegsOk(b, 0xFDE60000ull, 0x4000) && !MkSocGpuRegsOk(b, 0x27800000ull, 0x4000) &&
+          !MkSocGpuRegsOk(a, 0xFDE60000ull, 0x4000) && MkSocGpuRegsOk(a, 0x27800000ull, 0x20000) &&
+          !MkSocGpuRegsOk(NULL, 0xFDE60000ull, 0x4000), "GPU blocks");
+    CHECK(MkSocGpuIdOk(a, 0x74021000) && !MkSocGpuIdOk(a, 0x72120000) && !MkSocGpuIdOk(a, 0x70021000),
+          "RK3576 takes 0x7402 only, as before");
+    CHECK(MkSocGpuIdOk(b, 0x74021000) && MkSocGpuIdOk(b, 0x72120000) && !MkSocGpuIdOk(b, 0x70010000) &&
+          !MkSocGpuIdOk(b, 0x90010000), "RK3566 takes a G52 as Panfrost does");
+    CHECK(MkSocMaxHz(b) == 800000000u && MkSocMaxHz(a) == 950000000u, "OPP maxima");
+    CHECK(MkSocHas(a, MK_SOC_CAP_RK3576_DISPLAY | MK_SOC_CAP_RK3576_GPUCLK | MK_SOC_CAP_VDPU383) &&
+          !MkSocHas(b, MK_SOC_CAP_RK3576_DISPLAY) && !MkSocHas(b, MK_SOC_CAP_RK3576_GPUCLK) &&
+          !MkSocHas(b, MK_SOC_CAP_VDPU383) && !MkSocHas(NULL, 0), "capabilities");
+
+    /* No SoC: refused, nothing mapped, no GPU register touched. */
+    memset(&dev, 0, sizeof(dev));
+    sim_reset_soc(MK_SOC_RK3576);
+    mock_log_reset();
+    dev.Gpu.Regs = sim_regs;
+    maps0 = mock_maps;
+    CHECK(MkGpuInit(&dev.Gpu) == STATUS_NOT_SUPPORTED && mock_maps == maps0 && !dev.Gpu.Ready,
+          "unknown SoC accepted");
+
+    /* PD_GPU off, or its bus idle: refused after the PMU read alone. */
+    for (int s = 0; s < 2; s++) {
+        const MK_SOC *soc = s ? b : a;
+        for (int what = 0; what < 3; what++) {
+            ULONG *pmu = s ? mock_pmu_rk3568 : mock_pmu_rk3576;
+            if (what == 2 && soc->PmuBusMask[1] == 0)
+                continue;
+            mock_log_reset();
+            sim_reset_soc(soc->Id);
+            memset(&dev, 0, sizeof(dev));
+            dev.Gpu.Regs = sim_regs;
+            dev.Gpu.Soc = soc;
+            if (what == 0)
+                pmu[soc->PmuStatus / 4] = soc->PmuStatusMask;
+            else
+                pmu[soc->PmuBus[what - 1] / 4] = soc->PmuBusMask[what - 1];
+            CHECK(MkGpuInit(&dev.Gpu) == STATUS_DEVICE_NOT_READY && sim.resets == 0 && sim.writes == 0,
+                  "%ls: GPU touched with the PMU saying %d", soc->Name, what);
+        }
+    }
+    /* A GPU_ID the row does not take: refused before a reset. */
+    mock_log_reset();
+    sim_reset_soc(MK_SOC_RK3566);
+    sim_regs[GPU_ID / 4] = 0x90010000;
+    memset(&dev, 0, sizeof(dev));
+    dev.Gpu.Regs = sim_regs;
+    dev.Gpu.Soc = b;
+    CHECK(MkGpuInit(&dev.Gpu) == STATUS_DEVICE_CONFIGURATION_ERROR && sim.resets == 0, "G57 on the RK3566");
+}
+
+int main(void)
+{
+    socs();
+    suite(MkSocById(MK_SOC_RK3576));
+    suite(MkSocById(MK_SOC_RK3566));
+    printf("%d checks, %d failed -> %s\n", checks, fails, fails ? "FAIL" : "PASS");
     return fails != 0;
 }

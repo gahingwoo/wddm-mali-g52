@@ -6,8 +6,8 @@ DRV = ../../drivers/malikm
 
 COMMON = ../../drivers/common
 
-malikm-host: test.c sim.c mock.c $(DRV)/gpu.c $(DRV)/uapi.c $(DRV)/malikm.h $(COMMON)/maligpu.c $(COMMON)/maligpu.h ../../drivers/maliwddm/overlap_calc.h mock/ntddk.h sim.h
-	$(CC) $(CFLAGS) -o $@ test.c sim.c mock.c $(DRV)/gpu.c $(DRV)/uapi.c $(COMMON)/maligpu.c
+malikm-host: test.c sim.c mock.c $(DRV)/gpu.c $(DRV)/uapi.c $(DRV)/malikm.h $(COMMON)/maligpu.c $(COMMON)/maligpu.h $(COMMON)/malisoc.c $(COMMON)/malisoc.h ../../drivers/maliwddm/overlap_calc.h mock/ntddk.h sim.h
+	$(CC) $(CFLAGS) -o $@ test.c sim.c mock.c $(DRV)/gpu.c $(DRV)/uapi.c $(COMMON)/maligpu.c $(COMMON)/malisoc.c
 
 run: malikm-host
 	./malikm-host

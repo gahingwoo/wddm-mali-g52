@@ -64,6 +64,18 @@ void sim_reset(void)
     R(GPU_L2_PRESENT_LO) = 0x1;
 }
 
+/* RK3576: the values above, read on the board (docs/results/m3). RK3566:
+ * the Mali-G52 1-Core-2EE of mainline's rk356x node (810028668c6d), one
+ * shader core and one L2. Its GPU_ID has not been read on a board; the
+ * G52 product 0x7402 (Mesa's "G52 r1") with r1p0 is assumed, and every
+ * other register as the RK3576's. */
+void sim_reset_soc(ULONG soc)
+{
+    sim_reset();
+    if (soc == MK_SOC_RK3566)
+        R(GPU_SHADER_PRESENT_LO) = 0x1;
+}
+
 /* Walk AS0. Returns the host address, or NULL with the fault recorded. */
 void *sim_translate(ULONG64 va, int write, ULONG64 *leaf)
 {
@@ -301,8 +313,10 @@ void sim_run(unsigned slot, ULONG tiles)
 ULONG READ_REGISTER_ULONG(volatile ULONG *p)
 {
     uintptr_t off = (uintptr_t)p - (uintptr_t)sim_regs;
-    if (off >= sizeof(sim_regs))
+    if (off >= sizeof(sim_regs)) {
+        mock_note_read(p);
         return *p;
+    }
     pthread_mutex_lock(&lock);
     ULONG v;
     switch (off) {
