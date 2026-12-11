@@ -415,6 +415,32 @@ int g610_vm_map(const struct g610_plat *p, struct g610_vm *vm, u64 va, u64 pa, u
     return 0;
 }
 
+int g610_vm_unmap(struct g610_vm *vm, u64 va, usize size)
+{
+    usize off;
+    int ret = 0;
+
+    if ((va | size) & 0xfff)
+        return -1;
+    for (off = 0; off < size; off += 4096) {
+        volatile u64 *table = (volatile u64 *)vm->pgd.va;
+        u64 a = va + off;
+        int lvl;
+
+        for (lvl = vm->start_level; lvl < 3 && table; lvl++) {
+            u64 e = table[(a >> level_shift(lvl)) & 0x1ff];
+
+            table = (e & 3) == PTE_TYPE_TABLE ? table_va(vm, e & PTE_ADDR_MASK) : NULL;
+        }
+        if (!table || !table[(a >> 12) & 0x1ff]) {
+            ret = -1;
+            continue;
+        }
+        table[(a >> 12) & 0x1ff] = 0;
+    }
+    return ret;
+}
+
 void g610_vm_free(const struct g610_plat *p, struct g610_vm *vm)
 {
     u32 i;

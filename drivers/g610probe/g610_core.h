@@ -17,7 +17,9 @@ typedef UCHAR u8;
 typedef USHORT u16;
 typedef SHORT s16;
 typedef ULONG u32;
+typedef LONG s32;
 typedef ULONGLONG u64;
+typedef LONGLONG s64;
 typedef SIZE_T usize;
 #else
 #include <stddef.h>
@@ -27,7 +29,9 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 typedef int16_t s16;
 typedef uint32_t u32;
+typedef int32_t s32;
 typedef uint64_t u64;
+typedef int64_t s64;
 typedef size_t usize;
 #endif
 
@@ -255,7 +259,7 @@ struct g610_plat {
 
 /* ---- MCU VM: page tables plus the firmware's sections ---- */
 
-#define G610_MAX_ALLOCS         64
+#define G610_MAX_ALLOCS         128
 
 struct g610_alloc {
     void *va;
@@ -274,6 +278,8 @@ struct g610_vm {
 int g610_vm_alloc(const struct g610_plat *p, struct g610_vm *vm, usize size, struct g610_alloc *out);
 int g610_vm_init(const struct g610_plat *p, struct g610_vm *vm, u32 va_bits, u32 pa_bits);
 int g610_vm_map(const struct g610_plat *p, struct g610_vm *vm, u64 va, u64 pa, usize size, u32 prot);
+/* Clears the leaf entries of [va, va + size); the tables stay. 0, or -1 if a page was not mapped. */
+int g610_vm_unmap(struct g610_vm *vm, u64 va, usize size);
 void g610_vm_free(const struct g610_plat *p, struct g610_vm *vm);
 
 /* ---- The whole probe ---- */
