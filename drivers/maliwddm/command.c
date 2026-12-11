@@ -74,6 +74,12 @@ void MwCommandSettings(MW_ADAPTER *A)
      * staging surface straight from the GPU (present_calc.h). 0: the CPU
      * blt at submission, as before. */
     A->PresentInPlaceOn = MwSetting(A, L"PresentInPlace", 1) != 0 ? 1 : 0;
+    /* PatchList (default 1): a patch location for every allocation of a
+     * render (PatchEveryAllocation). 0 leaves them out at WDDM 2.x, where
+     * the UMD makes every buffer resident at creation and GPU addresses
+     * never move; at 1.3 they are always written, since VidMm pages in
+     * from them there. Not yet measured on a board. */
+    A->PatchEvery = MwWddmVersion < DXGKDDI_WDDMv2 || MwSetting(A, L"PatchList", 1) != 0;
     A->SliceRead = TRUE;
 }
 
@@ -236,7 +242,12 @@ NTSTATUS APIENTRY MwRender(IN_CONST_HANDLE hContext, DXGKARG_RENDER *Arg)
      * blt between freed allocations (the bugcheck 0x7E of that day). */
     RtlZeroMemory(&priv->Present, sizeof(priv->Present));
 
-    PatchEveryAllocation(Arg->AllocationListSize, &Arg->pPatchLocationListOut, Arg->PatchLocationListOutSize);
+    {
+        MW_ADAPTER *a = ctx->Device->Adapter;
+        if (a->PatchEvery)
+            PatchEveryAllocation(Arg->AllocationListSize, &Arg->pPatchLocationListOut,
+                                 Arg->PatchLocationListOutSize);
+    }
     MarkDmaBuffer(&Arg->pDmaBuffer);
     {
         MW_ADAPTER *a = ctx->Device->Adapter;

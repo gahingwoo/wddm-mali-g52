@@ -712,6 +712,10 @@ struct _MW_ADAPTER {
     ULONG PresentInPlace, PresentPairs, PresentUnpairs, PresentStale, PresentFixups;
     ULONG PresentWhy[MWP_WHY_COUNT];
     ULONG PresentDrains, PresentDrainMaxMs, PresentDrainTimeouts;
+    /* Setting PatchList (command.c MwCommandSettings): TRUE, a patch
+     * location for every allocation of a render (always at WDDM 1.3);
+     * FALSE, none at WDDM 2.x. */
+    BOOLEAN PatchEvery;
 
     /* Where the time goes (MW_ESCAPE_STATS_DATA has the meanings): sums in
      * performance-counter ticks, and the moments they are measured from. */

@@ -172,6 +172,8 @@ jobs:
         run: make -C tests/present-host run
       - name: maliwddm's GPU clock switch, one field at a time (gpuclk_calc.h)
         run: make -C tests/gpuclk-host run
+      - name: the UMD shim's allocation list of a render, cached BOs left out (malikm_wlist.h)
+        run: make -C tests/wlist-host run && make -C tests/wlist-host bench
       - name: maliwddm's temperature and clock for Task Manager (perfdata_calc.h)
         run: make -C tests/perfdata-host run
       - name: maliwddm's source modes and VOP2 window scaling (scale.h)

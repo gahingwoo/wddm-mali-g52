@@ -269,7 +269,7 @@ static void print_umd(const MW_ESCAPE_STATS_DATA *a, const MW_ESCAPE_STATS_DATA 
         return;
     }
     printf("  UMD (all processes%s; switches 0x%x: 1 GPU copies allowed, 2 one-copy read-back,"
-           " 4 merged submits, 8 copies batched):\n",
+           " 4 merged submits, 8 copies batched, 0x10 cached BOs not listed):\n",
            a ? ", this interval" : ", since the start", b->UmdFlags & 0xff);
     for (int k = 0; k < MW_UMD_KINDS; k++) {
         unsigned long long calls = b->Umd[k].Calls - (a ? a->Umd[k].Calls : 0);

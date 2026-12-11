@@ -41,8 +41,9 @@ noted. Details in [D3D11-UMD.md](D3D11-UMD.md).
 | `UmdReadbackOneCopy` | 1 | A read-back present copies the frame once. |
 | `UmdMergeSubmit` | 1 | A batch's vertex/tiler and fragment chains go out as one render. |
 | `UmdCopyBatch` | 1 | A GPU copy becomes a draw in the open batch, with no flush. |
+| `UmdSkipCachedBos` | 1 | Buffers in Panfrost's BO cache are left out of each render's allocation list. 0: every live buffer is listed, as before. Not yet measured on a board. |
 
-The last four reach running processes within about a second.
+The last five reach running processes within about a second.
 
 ### Video decode
 
@@ -106,6 +107,7 @@ Read at adapter start. Details in [PERF.md](PERF.md) and
 | `PresentInPlace` | 1 | A window's blt present: the GPU's copy of the frame lands in dxgkrnl's staging surface and maliwddm copies nothing ([PERF.md](PERF.md), "A window's blt present"). 0: maliwddm copies each frame on the CPU, as before. Not board-tested. |
 | `VsyncTimer` | 1 | The emulated vsync keeps the mode's own refresh period on a high-resolution timer. 0: a 16 ms timer, as before 2026-11-28. |
 | `PreemptAnswer` | 1 | 0: ignore node-0 preemption requests at `TimeSlice` 0. For A/B tests only; it causes TDRs. |
+| `PatchList` | 1 | A patch location for every allocation of a render. 0: none at WDDM 2.x (at 1.3 they are always written). For A/B tests; not yet run on a board. |
 
 ## Parameters (service key)
 
