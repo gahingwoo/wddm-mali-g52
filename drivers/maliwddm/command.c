@@ -70,6 +70,10 @@ void MwCommandSettings(MW_ADAPTER *A)
     /* VsyncTimer (default 1): the emulated vsync at the mode's own rate on
      * a high-resolution timer. 0: the 16 ms KTIMER it always was. */
     A->VsyncMode = MwSetting(A, L"VsyncTimer", 1) != 0 ? 1 : 0;
+    /* PresentInPlace (default 1): a window's blt present lands in dxgkrnl's
+     * staging surface straight from the GPU (present_calc.h). 0: the CPU
+     * blt at submission, as before. */
+    A->PresentInPlaceOn = MwSetting(A, L"PresentInPlace", 1) != 0 ? 1 : 0;
     A->SliceRead = TRUE;
 }
 
@@ -246,6 +250,10 @@ NTSTATUS APIENTRY MwRender(IN_CONST_HANDLE hContext, DXGKARG_RENDER *Arg)
     return STATUS_SUCCESS;
 }
 
+static void PresentPlan(MW_ADAPTER *A, MW_PRESENT_OP *Op);
+C_ASSERT(MWP_ALLOC_PRIMARY == MW_ALLOC_PRIMARY && MWP_ALLOC_CACHED == MW_ALLOC_CACHED &&
+         MWP_ALLOC_CPU == MW_ALLOC_CPU && MWP_PAGE == PAGE_SIZE);
+
 /* Presents are done by the CPU at submission (MwSubmitCommand): a blt from
  * the source allocation's pages, or a colour fill, into the primary (the
  * POST framebuffer) or the destination allocation's pages. Render records
@@ -310,6 +318,9 @@ NTSTATUS APIENTRY MwPresent(IN_CONST_HANDLE hContext, DXGKARG_PRESENT *Arg)
         op->NumRects = Arg->SubRectCnt <= MW_MAX_RECTS ? Arg->SubRectCnt : 0;
         for (ULONG i = 0; i < op->NumRects; i++)
             op->Rects[i] = Arg->pDstSubRects[i];
+        /* PresentInPlace: whether the GPU has put the frame into the
+         * destination already, or is to from the next frame on. */
+        PresentPlan(a, op);
         /* Both allocations must be resident (and their pages known). */
         for (UINT i = DXGK_PRESENT_SOURCE_INDEX;
              i <= DXGK_PRESENT_DESTINATION_INDEX && Arg->PatchLocationListOutSize > 0; i++) {
@@ -427,6 +438,214 @@ static void ClipRect(RECT *R, LONG W, LONG H)
     if (R->bottom > H) R->bottom = H;
 }
 
+/* ---- PresentInPlace (present_calc.h) ----
+ *
+ * A pairing points the first PairPages pages of a GPU copy surface's GPU
+ * addresses at a staging surface's pages. The UMD's next GPU copy then
+ * writes the frame into the staging surface, and the present that follows
+ * finds it there (MW_PRESENT_OP.InPlace). Made and undone at passive level
+ * under MmuLock: in DxgkDdiPresent, when an allocation's pages change or
+ * go (MwPresentForgetLocked), and never at SubmitCommand, which runs at
+ * DISPATCH_LEVEL (d3dkmddi.h) where MmuLock cannot be taken.
+ *
+ * Why the order holds. The UMD copies on the GPU, waits for the GPU, and
+ * then calls pfnPresentCb, in which dxgkrnl calls DxgkDdiPresent in the
+ * same thread, queues the present behind the copy on the same context and
+ * copies the staging surface out once it is done (the 40 ms of
+ * pfnPresentCb measured on 2026-11-27 include that copy). So a pairing made
+ * at DxgkDdiPresent N is in the page tables before the GPU copy of frame
+ * N + 1 is submitted, the blt of frame N (SubmitCommand N) is over before
+ * that copy reaches the GPU, and dxgkrnl has read frame N out of the
+ * staging surface before the GPU writes frame N + 1 into it.
+ */
+
+/* Every chain submitted until now has ended, or 2 s have passed. After a
+ * pairing is undone: a GPU copy already running may still write through
+ * the old page table entries, and the staging surface's pages must not go
+ * back to VidMm before it is done. PASSIVE_LEVEL, no lock held. */
+void MwPresentDrain(MW_ADAPTER *A)
+{
+    ULONG target = A->LastSubmittedFence;
+    ULONG64 t0 = KeQueryInterruptTime();
+    ULONG ms;
+
+    for (ULONG i = 0;; i++) {
+        if (!A->GpuUp || (!A->Running && A->QCount == 0) || (LONG)(A->LastCompletedFence - target) >= 0)
+            break;
+        if (i >= 2000) {
+            A->PresentDrainTimeouts++;
+            break;
+        }
+        {
+            LARGE_INTEGER d;
+            d.QuadPart = -10000;    /* 1 ms */
+            KeDelayExecutionThread(KernelMode, FALSE, &d);
+        }
+    }
+    ms = (ULONG)((KeQueryInterruptTime() - t0) / 10000);
+    A->PresentDrains++;
+    if (ms > A->PresentDrainMaxMs)
+        A->PresentDrainMaxMs = ms;
+}
+
+/* The CPU view of a mapped allocation's first page, at passive level under
+ * MmuLock (its Mdl cannot change then). */
+static PUCHAR PairVa(MW_ALLOCATION *X)
+{
+    if (!X->Mapped || X->Mdl == NULL)
+        return NULL;
+    return AllocationVa(X, X->Mdl);
+}
+
+/* Undo Src's pairing. Its GPU addresses show its own pages again when
+ * RestoreOwn and it has them (else nothing: a MAP is about to write them,
+ * or they are going). With Fixup the frame the GPU last wrote is copied
+ * from the staging surface into Src's own pages: only for the present of
+ * Src's own device, after the UMD has waited for its copy, when nothing of
+ * that device can be writing either. Under MmuLock; TRUE when there was a
+ * pairing (the caller drains the GPU once the lock is let go). */
+static BOOLEAN UnpairLocked(MW_ADAPTER *A, MW_ALLOCATION *Src, BOOLEAN RestoreOwn, BOOLEAN Fixup)
+{
+    MW_ALLOCATION *dst = Src->PairDst;
+    ULONG pages = Src->PairPages;
+    BOOLEAN own;
+    KIRQL irql;
+
+    if (dst == NULL)
+        return FALSE;
+    own = RestoreOwn && Src->Mapped && Src->Mdl != NULL && Src->MdlPages >= pages;
+    if (Fixup && own) {
+        PUCHAR from = PairVa(dst), to = PairVa(Src);
+        SIZE_T bytes = (SIZE_T)Src->Pitch * Src->Height;
+        if (from != NULL && to != NULL && bytes <= ((SIZE_T)pages << PAGE_SHIFT)) {
+            MwDcCleanInvalidate(from, bytes);
+            RtlCopyMemory(to, from, bytes);
+            /* Src is the GPU's: no dirty line may be left to land on what
+             * it writes next. */
+            MwDcCleanInvalidate(to, bytes);
+            A->PresentFixups++;
+        }
+    }
+    if (A->GpuUp) {
+        if (own)
+            (void)MkMmuMapPages(&A->Gpu, Src->GpuVa, MmGetMdlPfnArray(Src->Mdl) + Src->MdlPage, pages,
+                                (Src->Flags & MW_ALLOC_NOEXEC) != 0);
+        else
+            MkMmuUnmapPages(&A->Gpu, Src->GpuVa, pages);
+    }
+    KeAcquireSpinLock(&A->LiveLock, &irql);
+    Src->PairDst = NULL;
+    Src->PairDstSerial = 0;
+    Src->PairPages = 0;
+    Src->PairGen++;
+    dst->PairSrc = NULL;
+    KeReleaseSpinLock(&A->LiveLock, irql);
+    A->PresentUnpairs++;
+    return TRUE;
+}
+
+BOOLEAN MwPresentForgetLocked(MW_ADAPTER *A, MW_ALLOCATION *Alloc)
+{
+    BOOLEAN drain = FALSE;
+
+    /* A GPU copy surface: its own addresses are rewritten or unmapped by
+     * the caller. */
+    if (Alloc->PairDst != NULL)
+        drain |= UnpairLocked(A, Alloc, FALSE, FALSE);
+    /* A staging surface: the GPU copy surface goes back to its own pages
+     * before these leave. */
+    if (Alloc->PairSrc != NULL)
+        drain |= UnpairLocked(A, Alloc->PairSrc, TRUE, FALSE);
+    return drain;
+}
+
+/* At DxgkDdiPresent (PASSIVE_LEVEL), for a blt present: note who presents
+ * into what, say whether the frame is in the destination already, and make
+ * or undo the pairing for the frames after this one. */
+static void PresentPlan(MW_ADAPTER *A, MW_PRESENT_OP *Op)
+{
+    MW_ALLOCATION *src = Op->Src, *dst = Op->Dst;
+    MWP_SURF s, d;
+    BOOLEAN drain = FALSE;
+    int why, act;
+
+    Op->InPlace = FALSE;
+    Op->CleanDst = FALSE;
+    Op->PairGen = 0;
+    /* Only the UMD's GPU copy surface is ever paired. */
+    if (Op->Kind != MW_PRESENT_BLT || src == NULL || dst == NULL ||
+        (src->Flags & (MW_ALLOC_CACHED | MW_ALLOC_CPU)) != MW_ALLOC_CACHED)
+        return;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return;
+    ExAcquireFastMutex(&A->MmuLock);
+    MwPresentNote(&src->SrcNote, &dst->DstNote, src->Serial, dst->Serial);
+    s.Flags = src->Flags;
+    s.Width = src->Width;
+    s.Height = src->Height;
+    s.Pitch = src->Pitch;
+    s.Pages = src->Pages;
+    d.Flags = dst->Flags;
+    d.Width = dst->Width;
+    d.Height = dst->Height;
+    d.Pitch = dst->Pitch;
+    d.Pages = dst->Pages;
+    why = MwPresentFits(A->PresentInPlaceOn != 0 && A->GpuUp, TRUE, Op->Rotate, &s, &d,
+                        dst->Mapped && dst->Mdl != NULL ? dst->MdlPages : 0,
+                        Op->SrcRect.left, Op->SrcRect.top, Op->DstRect.left, Op->DstRect.top);
+    if (why == MWP_WHY_OK && !(src->Mapped && src->Mdl != NULL))
+        why = MWP_WHY_NOPAGES;
+    if (why == MWP_WHY_OK)
+        why = MwPresentStart(&src->SrcNote, &dst->DstNote);
+
+    act = MwPresentPlanAction(src->PairDst == dst && src->PairDstSerial == dst->Serial,
+                              src->PairDst != NULL && (src->PairDst != dst || src->PairDstSerial != dst->Serial),
+                              dst->PairSrc != NULL && dst->PairSrc != src, why);
+    if (act & MWP_ACT_INPLACE) {
+        /* The GPU copy of this frame went into dst. */
+        Op->InPlace = TRUE;
+        Op->PairGen = src->PairGen;
+    } else {
+        /* Paired elsewhere, or no longer fit to be: this frame is in the
+         * staging surface it was paired with; back into src's pages. */
+        if (act & MWP_ACT_UNPAIR)
+            drain |= UnpairLocked(A, src, TRUE, TRUE);
+        /* Another source holds dst (it presented into dst first). */
+        if (act & MWP_ACT_EVICT)
+            drain |= UnpairLocked(A, dst->PairSrc, TRUE, FALSE);
+        if (act & MWP_ACT_PAIR) {
+            ULONG pages = MwPresentFramePages(src->Pitch, src->Height);
+            NTSTATUS st = MkMmuMapPages(&A->Gpu, src->GpuVa, MmGetMdlPfnArray(dst->Mdl) + dst->MdlPage, pages,
+                                        (src->Flags & MW_ALLOC_NOEXEC) != 0);
+            if (NT_SUCCESS(st)) {
+                KIRQL irql;
+                KeAcquireSpinLock(&A->LiveLock, &irql);
+                src->PairDst = dst;
+                src->PairDstSerial = dst->Serial;
+                src->PairPages = pages;
+                src->PairGen++;
+                dst->PairSrc = src;
+                KeReleaseSpinLock(&A->LiveLock, irql);
+                /* This frame is still copied; the copy is then cleaned
+                 * out of the caches before the GPU writes there. */
+                Op->CleanDst = TRUE;
+                A->PresentPairs++;
+            } else {
+                /* L3 tables exist for every mapped address: not seen. */
+                if (src->Mapped && src->Mdl != NULL)
+                    (void)MkMmuMapPages(&A->Gpu, src->GpuVa, MmGetMdlPfnArray(src->Mdl) + src->MdlPage, pages,
+                                        (src->Flags & MW_ALLOC_NOEXEC) != 0);
+                why = MWP_WHY_PAGES;
+            }
+        }
+    }
+    if ((ULONG)why < MWP_WHY_COUNT)
+        A->PresentWhy[why]++;
+    ExReleaseFastMutex(&A->MmuLock);
+    if (drain)
+        MwPresentDrain(A);
+}
+
 /* Carry out a present on the CPU. 32-bit pixels only. Both allocations
  * are pinned (DoPresent). */
 static void DoPresentPinned(MW_ADAPTER *A, const MW_PRESENT_OP *Op, PMDL SrcMdl, PMDL DstMdl)
@@ -478,6 +697,28 @@ static void DoPresentPinned(MW_ADAPTER *A, const MW_PRESENT_OP *Op, PMDL SrcMdl,
         dstW = (LONG)Op->Dst->Width;
         dstH = (LONG)Op->Dst->Height;
         dstPitch = (LONG)(Op->Dst->Pitch ? Op->Dst->Pitch : Op->Dst->Width * 4);
+    }
+    /* PresentInPlace: the GPU wrote the frame into dst already; the CPU
+     * only drops what its caches hold of the rows dxgkrnl reads. */
+    if (Op->Kind == MW_PRESENT_BLT && Op->InPlace) {
+        BOOLEAN paired;
+        ULONG gen;
+        KIRQL irql;
+        unsigned top, bottom;
+
+        KeAcquireSpinLock(&A->LiveLock, &irql);
+        paired = (BOOLEAN)(Op->Src->PairDst == Op->Dst);
+        gen = Op->Src->PairGen;
+        KeReleaseSpinLock(&A->LiveLock, irql);
+        if (MwPresentAtSubmit(TRUE, Op->PairGen, paired, gen) == MWP_DO_INPLACE) {
+            if (MwPresentRows(Op->DstRect.top, Op->DstRect.bottom, (unsigned)dstH, &top, &bottom))
+                MwDcCleanInvalidate(dst + (SIZE_T)top * dstPitch, (SIZE_T)(bottom - top) * dstPitch);
+            A->PresentBlts++;
+            A->PresentInPlace++;
+            MwTickAdd(&A->PresentBltTicks, &longest, t0);
+            return;
+        }
+        A->PresentStale++;
     }
     if (Op->Kind == MW_PRESENT_BLT) {
         src = AllocationVa(Op->Src, SrcMdl);
@@ -542,6 +783,13 @@ static void DoPresentPinned(MW_ADAPTER *A, const MW_PRESENT_OP *Op, PMDL SrcMdl,
                     d[x] = Op->Color;
             }
         }
+    }
+    /* Paired at this present: the GPU writes dst from the next frame on,
+     * and a dirty line of this copy written back after that would land on
+     * it. */
+    if (Op->Kind == MW_PRESENT_BLT && Op->CleanDst && rot == 0) {
+        SIZE_T bytes = (SIZE_T)dstPitch * (SIZE_T)dstH;
+        MwDcCleanInvalidate(dst, bytes);
     }
     if (Op->Kind == MW_PRESENT_BLT)
         A->PresentBlts++;

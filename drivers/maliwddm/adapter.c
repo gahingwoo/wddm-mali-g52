@@ -1603,7 +1603,7 @@ static void Stats(MW_ADAPTER *A, MW_ESCAPE_STATS_DATA *D, UINT Size)
         D->FlipCopies = A->FlipCopies;
         D->FlipCopySkips = A->FlipCopySkips;
     }
-    if (Size >= RTL_SIZEOF_THROUGH_FIELD(MW_ESCAPE_STATS_DATA, Reserved1) && A->PerfHz != 0) {
+    if (Size >= RTL_SIZEOF_THROUGH_FIELD(MW_ESCAPE_STATS_DATA, PresentInPlace) && A->PerfHz != 0) {
         D->PerfHz = A->PerfHz;
         D->FlipCopyTicks = A->FlipCopyTicks;
         D->FlipWaitTicks = A->FlipWaitTicks;
@@ -1615,6 +1615,7 @@ static void Stats(MW_ADAPTER *A, MW_ESCAPE_STATS_DATA *D, UINT Size)
         D->JobMaxUs = TicksToUs(A, A->JobMaxTicks);
         D->VsyncGapMaxUs = TicksToUs(A, A->VsyncGapMaxTicks);
         D->FlipsWhileBusy = A->FlipsWhileBusy;
+        D->PresentInPlace = A->PresentInPlace;
     }
     if (Size >= RTL_SIZEOF_THROUGH_FIELD(MW_ESCAPE_STATS_DATA, WaitOtherMaxUs)) {
         D->TimeSliceMs = A->Slice;
@@ -1875,6 +1876,30 @@ static NTSTATUS APIENTRY MwEscape(IN_CONST_HANDLE hAdapter, const DXGKARG_ESCAPE
         MwLog(a, L"T_PresentBltUsAvg",
               TicksEachUs(a, a->PresentBltTicks, a->PresentBlts + a->PresentFills));
         MwLog(a, L"T_FlipsWhileBusy", a->FlipsWhileBusy);
+        /* PresentInPlace (present_calc.h): the setting; blt presents done
+         * in place; pairings made, undone, found undone at submission,
+         * and the frames copied back when one was undone; waits for the
+         * GPU after one was undone, the longest, and those cut off at 2 s;
+         * and why presents were not in place, by MWP_WHY_* (1 off, 2 a
+         * fill or turned, 3 not from a GPU copy surface, 4 not into a
+         * staging surface, 5 sizes, 6 offset, 7 pages, 8 shared, 9 first
+         * into it, 10 not resident; 0 counts those in place or paired). */
+        MwLog(a, L"T_PresentInPlaceOn", a->PresentInPlaceOn);
+        MwLog(a, L"T_PresentInPlace", a->PresentInPlace);
+        MwLog(a, L"T_PresentPairs", a->PresentPairs);
+        MwLog(a, L"T_PresentUnpairs", a->PresentUnpairs);
+        MwLog(a, L"T_PresentStale", a->PresentStale);
+        MwLog(a, L"T_PresentFixups", a->PresentFixups);
+        MwLog(a, L"T_PresentDrains", a->PresentDrains);
+        MwLog(a, L"T_PresentDrainMaxMs", a->PresentDrainMaxMs);
+        MwLog(a, L"T_PresentDrainTimeouts", a->PresentDrainTimeouts);
+        {
+            WCHAR name[32];
+            for (ULONG i = 0; i < MWP_WHY_COUNT; i++) {
+                if (NT_SUCCESS(RtlStringCchPrintfW(name, RTL_NUMBER_OF(name), L"T_PresentWhy%u", i)))
+                    MwLog(a, name, a->PresentWhy[i]);
+            }
+        }
         MwLog(a, L"T_CopyThread", a->CopyThread != NULL);
         MwLog(a, L"T_CopyDeferred", a->CopyDeferred);
         MwLog(a, L"T_TimeSlice", a->Slice);

@@ -404,8 +404,10 @@ static int perf(D3DKMT_HANDLE adapter, unsigned seconds)
     printf("  KMD blt presents (a window's frame into DWM's surface, on the CPU): %.1f MB\n",
            (double)(b.PresentBltBytes - a.PresentBltBytes) / 1e6);
     print_umd(&a, &b, secs);
-    printf("  blt and fill presents %u, %llu us each\n", blts,
-           each_us(b.PresentBltTicks - a.PresentBltTicks, b.PerfHz, blts));
+    printf("  blt and fill presents %u, %llu us each; %u of them in place (the GPU's copy was in"
+           " dxgkrnl's surface already, nothing copied; PresentInPlace)\n", blts,
+           each_us(b.PresentBltTicks - a.PresentBltTicks, b.PerfHz, blts),
+           b.PresentInPlace - a.PresentInPlace);
     printf("  renders %u, submissions %u, interrupts %u, aperture maps %u, unmaps %u\n",
            b.Renders - a.Renders, b.Submits - a.Submits, b.Irqs - a.Irqs, b.Maps - a.Maps,
            b.Unmaps - a.Unmaps);
