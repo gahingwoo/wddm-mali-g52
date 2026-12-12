@@ -53,12 +53,17 @@
 
 #include "maliwddm.h"
 
-#define VOP_PA                  0x27D00000u
-#define VOP_SIZE                0x8000u
+/* The SoC's VOP2 (MwScanStart sets them): the RK3576's at 0x27D00000
+ * with its IOMMU at +0x7E00/+0x7F00, the RK3568's at 0xFE040000 with
+ * vop_mmu at +0x3E00/+0x3F00 (rk356x-base.dtsi; "rockchip,rk3568-iommu"
+ * is the same v2 format, iommu_data_ops_v2). Both have CFG_DONE at 0 and
+ * Esmart0 at 0x1800. */
+#define VOP_PA                  (A->VopPa)
+#define VOP_SIZE                (A->VopMapSize)
 #define VOP_CFG_DONE            0x0000u
 #define VOP_ESMART0_YRGB_MST    0x1814u
-#define VOP_MMU0                0x7E00u
-#define VOP_MMU1                0x7F00u
+#define VOP_MMU0                (A->VopMmu0)
+#define VOP_MMU1                (A->VopMmu1)
 
 #define VMMU_DTE_ADDR            0x00
 #define VMMU_STATUS              0x04
@@ -77,8 +82,10 @@
 #define VMMU_STATUS_FAULT        0x2u
 
 /* IO addresses. DRAM starts at 0x40000000 on the RK3576, so the firmware
- * framebuffer, entered at its physical address, cannot be down here. */
-#define SCAN_IOVA_BASE          0x10000000u
+ * framebuffer, entered at its physical address, cannot be down here. On
+ * the RK3566 DRAM starts at 0: the slots go where no framebuffer entered
+ * at its own address is (IovaBase). */
+#define SCAN_IOVA_BASE          (A->ScanIovaBase)
 #define SCAN_PT_SPAN            0x00400000u     /* one page table: 4 MB */
 /* A slot is the framebuffer's size rounded up to whole page tables, so the
  * mode the firmware set decides it: 8 MB at 1920x1080, 16 at 2560x1440,
@@ -170,6 +177,21 @@ void MwScanStart(MW_ADAPTER *A)
     A->ScanReady = FALSE;
     A->Win0Mst = VOP_ESMART0_YRGB_MST;
     A->Win0Cfg = 0x00018001;
+    A->VopPa = 0x27D00000u;
+    A->VopMapSize = 0x8000u;
+    A->VopMmu0 = 0x7E00u;
+    A->VopMmu1 = 0x7F00u;
+    A->ScanIovaBase = 0x10000000u;
+    if (A->Hdmi.R68) {
+        A->VopPa = R68_VOP_PA;
+        A->VopMapSize = R68_VOP_SIZE;
+        A->VopMmu0 = R68_VOP_MMU0;
+        A->VopMmu1 = R68_VOP_MMU1;
+        /* Source 0 starts on the firmware's screen: Esmart0 on the panel's
+         * port, or on VP0 for HDMI (rk356x.c). */
+        if (A->Hdmi.R68Dsi)
+            A->Win0Cfg = MwCfgDone(A->Hdmi.R68PanelVp);
+    }
     /* HdmiExtend: room for both sources' primaries (DWM keeps three or so
      * per source). Without it the six there always were. */
     A->ScanSlotCount = (A->Hdmi.ExtendSetting || A->Hdmi.Dp.Setting) && A->Hdmi.Level >= 3 ? MW_SCAN_SLOTS_MAX
@@ -177,16 +199,19 @@ void MwScanStart(MW_ADAPTER *A)
     /* The RK3576's VOP2 only (malisoc.h). Elsewhere ScanReady stays FALSE:
      * every flip is copied into the firmware's framebuffer (command.c),
      * no smaller source modes, and nothing in this file runs. */
-    if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY)) {
+    if (!MwSocHas(A, MK_SOC_CAP_RK3576_DISPLAY) && !A->Hdmi.R68) {
         MwLog(A, L"ScanOutSoc", 0);
         return;
     }
-    if (A->FbVa == NULL || A->FbSize == 0 || fb < 0x40000000ull || fb + A->FbSize > 0x100000000ull)
-        return;
-    if (res != 0 && (res < 0x40000000ull || res + A->Hdmi.ResBytes > 0x100000000ull))
-        res = 0;
-    if (dpr != 0 && (dpr < 0x40000000ull || dpr + dprBytes > 0x100000000ull))
-        dpr = 0;
+    {
+        ULONG64 dram = A->Hdmi.R68 ? 0 : 0x40000000ull;
+        if (A->FbVa == NULL || A->FbSize == 0 || fb < dram || fb + A->FbSize > 0x100000000ull)
+            return;
+        if (res != 0 && (res < dram || res + A->Hdmi.ResBytes > 0x100000000ull))
+            res = 0;
+        if (dpr != 0 && (dpr < dram || dpr + dprBytes > 0x100000000ull))
+            dpr = 0;
+    }
     A->ScanSlotBytes = (ULONG)((A->FbSize + SCAN_PT_SPAN - 1) & ~((SIZE_T)SCAN_PT_SPAN - 1));
     /* HdmiHpd level 3 (hpd.c): the driver's own framebuffer is entered at its
      * address like the firmware's, and a slot must hold a primary of its
@@ -203,6 +228,21 @@ void MwScanStart(MW_ADAPTER *A)
     }
     if (A->ScanSlotBytes > SCAN_SLOT_MAX)
         return;
+    if (A->Hdmi.R68) {
+        /* The first 256 MB-aligned range for every slot that holds none of
+         * the framebuffers entered at their own addresses. */
+        ULONG64 span = (ULONG64)A->ScanSlotCount * A->ScanSlotBytes, b;
+        for (b = 0x10000000ull; b + span <= 0xF0000000ull; b += 0x10000000ull) {
+            BOOLEAN clash = (fb < b + span && fb + A->FbSize > b) ||
+                            (res != 0 && res < b + span && res + A->Hdmi.ResBytes > b);
+            if (!clash)
+                break;
+        }
+        if (b + span > 0xF0000000ull)
+            return;
+        A->ScanIovaBase = (ULONG)b;
+        MwLog(A, L"ScanIovaBase", A->ScanIovaBase);
+    }
     A->ScanTablesTotal = 1 + (ULONG)(((fb + A->FbSize - 1) >> 22) - (fb >> 22) + 1) +
                          A->ScanSlotCount * (A->ScanSlotBytes / SCAN_PT_SPAN);
     if (res != 0)

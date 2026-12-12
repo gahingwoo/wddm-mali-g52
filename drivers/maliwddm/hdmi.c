@@ -285,6 +285,8 @@ static PUCHAR *RegionVa(MW_HDMI *H, ULONG I)
 NTSTATUS MwHdmiMap(MW_ADAPTER *A)
 {
     MW_HDMI *H = &A->Hdmi;
+    if (A->Hdmi.R68)
+        return MwR68Map(A);
 
     for (ULONG i = 0; i < ARRAYSIZE(Regions); i++) {
         PUCHAR *va = RegionVa(H, i);
@@ -300,6 +302,10 @@ NTSTATUS MwHdmiMap(MW_ADAPTER *A)
 void MwHdmiUnmap(MW_ADAPTER *A)
 {
     MW_HDMI *H = &A->Hdmi;
+    if (A->Hdmi.R68) {
+        MwR68Unmap(A);
+        return;
+    }
 
     for (ULONG i = 0; i < ARRAYSIZE(Regions); i++) {
         PUCHAR *va = RegionVa(H, i);
@@ -318,6 +324,8 @@ BOOLEAN MwHdmiPowered(MW_ADAPTER *A)
 {
     MW_HDMI *H = &A->Hdmi;
     ULONG v;
+    if (A->Hdmi.R68)
+        return MwR68Powered(A);
 
     if (H->Mapped != M_ALL)
         return FALSE;
@@ -351,6 +359,8 @@ BOOLEAN MwHdmiReadHpd(MW_ADAPTER *A, ULONG *Raw)
 {
     MW_HDMI *H = &A->Hdmi;
     ULONG st, pad;
+    if (A->Hdmi.R68)
+        return MwR68ReadHpd(A, Raw);
 
     if ((H->Mapped & (M_IOC | M_GPIO4)) != (M_IOC | M_GPIO4)) {
         *Raw = 0xFFFFFFFFu;
@@ -619,6 +629,8 @@ NTSTATUS MwHdmiReadEdid(MW_ADAPTER *A, UCHAR *Buf, ULONG Max, ULONG *Len)
     NTSTATUS st = STATUS_SUCCESS;
     ULONG ext = 0, b;
     ULONG64 t0 = Now100ns();
+    if (A->Hdmi.R68)
+        return MwR68ReadEdid(A, Buf, Max, Len);
 
     *Len = 0;
     if (!MwHdmiPowered(A)) {
@@ -682,6 +694,8 @@ ULONG MwHdmiScrambleCheck(MW_ADAPTER *A)
     DDC d;
     UCHAR cfg = 0, flags = 0, status = 0;
     ULONG gates, seen;
+    if (A->Hdmi.R68)
+        return 0;
 
     if (!MwHdmiPowered(A) || !Clocked(H, &gates))
         return 0;
@@ -1334,6 +1348,8 @@ NTSTATUS MwHdmiModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, ULONG Pi
     MW_VP_REGS r;
     NTSTATUS st;
     BOOLEAN held;
+    if (A->Hdmi.R68)
+        return MwR68ModeSet(A, T, FbAddr, Pitch);
 
     RtlZeroMemory(&m, sizeof(m));
     m.A = A;
@@ -1391,6 +1407,8 @@ NTSTATUS MwHdmiModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, ULONG Pi
 ULONG MwHdmiVpRawStatus(MW_ADAPTER *A)
 {
     MW_HDMI *H = &A->Hdmi;
+    if (A->Hdmi.R68)
+        return MwR68VpRawStatus(A);
 
     if (H->Vop == NULL || !MwHdmiPowered(A))
         return 0xFFFFFFFFu;
@@ -1406,6 +1424,8 @@ NTSTATUS MwHdmiDsiRestore(MW_ADAPTER *A, ULONG FbAddr, ULONG Pitch)
     MW_HDMI *H = &A->Hdmi;
     MW_VP_REGS r;
     ULONG div;
+    if (A->Hdmi.R68)
+        return MwR68DsiRestore(A, FbAddr, Pitch);
 
     H->Scrambling = FALSE;          /* HDMI is no longer driven */
     if (!H->HavePanel || !MwHdmiPowered(A)) {
@@ -1484,6 +1504,8 @@ NTSTATUS MwHdmiPanelToVp2(MW_ADAPTER *A, ULONG FbAddr, ULONG Pitch, BOOLEAN From
     MW_REGW en;
     ULONG n, cpll, div;
     const MW_TIMING *T = &H->Panel;
+    if (A->Hdmi.R68)
+        return MwR68PanelToVp2(A, FbAddr, Pitch, FromVp0);
 
     if (!H->HavePanel || !MwHdmiPowered(A)) {
         MwLog(A, L"Dual_P2Status", (ULONG)STATUS_DEVICE_NOT_READY);
@@ -1564,6 +1586,8 @@ void MwHdmiVp2Park(MW_ADAPTER *A)
     MW_HDMI *H = &A->Hdmi;
     MW_REGW w[MW_OVL_WRITES], en;
     ULONG n;
+    if (A->Hdmi.R68)
+        return;             /* the panel never leaves its port (rk356x.c) */
 
     if (!MwHdmiPowered(A))
         return;

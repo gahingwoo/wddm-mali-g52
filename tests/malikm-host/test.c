@@ -435,7 +435,8 @@ static void socs(void)
     CHECK(MkSocMaxHz(b) == 800000000u && MkSocMaxHz(a) == 950000000u, "OPP maxima");
     CHECK(MkSocHas(a, MK_SOC_CAP_RK3576_DISPLAY | MK_SOC_CAP_RK3576_GPUCLK | MK_SOC_CAP_VDPU383) &&
           !MkSocHas(b, MK_SOC_CAP_RK3576_DISPLAY) && !MkSocHas(b, MK_SOC_CAP_RK3576_GPUCLK) &&
-          !MkSocHas(b, MK_SOC_CAP_VDPU383) && !MkSocHas(NULL, 0), "capabilities");
+          !MkSocHas(b, MK_SOC_CAP_VDPU383) && MkSocHas(b, MK_SOC_CAP_RK3568_DISPLAY) &&
+          !MkSocHas(a, MK_SOC_CAP_RK3568_DISPLAY) && !MkSocHas(NULL, 0), "capabilities");
 
     /* No SoC: refused, nothing mapped, no GPU register touched. */
     memset(&dev, 0, sizeof(dev));

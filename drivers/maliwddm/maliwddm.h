@@ -23,6 +23,7 @@
 #include "scale.h"
 #include "dual_calc.h"
 #include "dp_calc.h"
+#include "rk3568_calc.h"
 
 /* The adapter's own power and ACPI target (video.h; dispmprt.h has it in newer WDKs). */
 #ifndef DISPLAY_ADAPTER_HW_ID
@@ -308,6 +309,15 @@ typedef struct _MW_HDMI {
     MW_SRC2 S2;
 
     MW_DP Dp;
+
+    /* RK3566/RK3568 (rk356x.c), behind MK_SOC_CAP_RK3568_DISPLAY and the
+     * Rk356xDisplay setting (on by default; 0: the firmware framebuffer
+     * and CPU copies, as before). R68 says this path runs; then hdmi.c's
+     * functions are rk356x.c's. R68Dsi: the firmware lit a DSI panel, on
+     * port R68PanelVp; HDMI then gets Esmart1 on VP0 (R68HdmiEsmart). */
+    BOOLEAN R68, R68Dsi;
+    ULONG R68PanelVp, R68HdmiEsmart, R68Mix, R68Version, R68PhyType;
+    PUCHAR R68Vop, R68Hdmi, R68Cru, R68PmuCru, R68Grf;
 } MW_HDMI;
 
 typedef struct _MW_DEVICE {
@@ -549,6 +559,9 @@ struct _MW_ADAPTER {
 #define MW_SCAN_SLOTS 6
 #define MW_SCAN_SLOTS_MAX 10    /* HdmiExtend: two sources' primaries */
     PUCHAR VopVa;
+    /* The SoC's VOP2 for scanout.c (MwScanStart): where it is, how much is
+     * mapped, its two IOMMU instances, and the first IO address of the slots. */
+    ULONG VopPa, VopMapSize, VopMmu0, VopMmu1, ScanIovaBase;
     PVOID ScanTables;
     PHYSICAL_ADDRESS ScanTablesPa;
     ULONG ScanTablesUsed, ScanTablesTotal, ScanSlotBytes;
@@ -1006,6 +1019,22 @@ NTSTATUS MwDpModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, ULONG Pitc
 void MwDpPark(MW_ADAPTER *A);
 void MwDpUnmap(MW_ADAPTER *A);
 ULONG MwHdmiVpRawStatus(MW_ADAPTER *A);
+
+/* rk356x.c: the RK3566/RK3568 display hardware (hdmi.c's functions when
+ * A->Hdmi.R68). MwR68Settings decides R68 (from MwHpdSettings). */
+BOOLEAN MwR68Settings(MW_ADAPTER *A);
+NTSTATUS MwR68Map(MW_ADAPTER *A);
+void MwR68Unmap(MW_ADAPTER *A);
+BOOLEAN MwR68Powered(MW_ADAPTER *A);
+BOOLEAN MwR68ReadHpd(MW_ADAPTER *A, ULONG *Raw);
+NTSTATUS MwR68ReadEdid(MW_ADAPTER *A, UCHAR *Buf, ULONG Max, ULONG *Len);
+NTSTATUS MwR68ModeSet(MW_ADAPTER *A, const MW_TIMING *T, ULONG FbAddr, ULONG Pitch);
+NTSTATUS MwR68DsiRestore(MW_ADAPTER *A, ULONG FbAddr, ULONG Pitch);
+NTSTATUS MwR68PanelToVp2(MW_ADAPTER *A, ULONG FbAddr, ULONG Pitch, BOOLEAN FromVp0);
+void MwR68PanelWindow(MW_ADAPTER *A, BOOLEAN On);
+ULONG MwR68VpRawStatus(MW_ADAPTER *A);
+int MwR68Win(MW_ADAPTER *A, ULONG Target, MW_DUAL_WIN *W);
+BOOLEAN MwR68PanelTiming(MW_ADAPTER *A, MW_TIMING *T);
 
 /* hpd.c: hot-plug as Windows sees it */
 void MwHpdSettings(MW_ADAPTER *A);

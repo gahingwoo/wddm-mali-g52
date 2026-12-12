@@ -28,6 +28,7 @@
 #define MK_SOC_CAP_RK3576_DISPLAY   0x01u   /* VOP2 scan-out, HDMI, DP, DSI backlight */
 #define MK_SOC_CAP_RK3576_GPUCLK    0x02u   /* CRU_CLKSEL_CON165, GpuRail, TSADC guard */
 #define MK_SOC_CAP_VDPU383          0x04u   /* video decode through vdpu383.sys */
+#define MK_SOC_CAP_RK3568_DISPLAY   0x08u   /* RK3568 VOP2 scan-out, dw-hdmi (rk356x.c) */
 
 /* A mainline operating point: MHz, and opp-microvolt's lowest value. */
 typedef struct _MK_SOC_OPP {

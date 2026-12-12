@@ -74,6 +74,7 @@
     <ClCompile Include="memory.c" />
     <ClCompile Include="command.c" />
     <ClCompile Include="scanout.c" />
+    <ClCompile Include="rk356x.c" />
     <ClCompile Include="backlight.c" />
     <ClCompile Include="hdmi.c" />
     <ClCompile Include="hpd.c" />

@@ -44,7 +44,7 @@ const MK_SOC MkSocTable[] = {
          * "G52 r1", 0x7212 its "G52". The RK3566's own value has not
          * been read on a board yet. */
         0xF00F, 0x7002,
-        0,
+        MK_SOC_CAP_RK3568_DISPLAY,
         0xFE660000ULL,                  /* UART2, the debug console */
         Rk3566Opp, (ULONG)ARRAYSIZE(Rk3566Opp),
     },

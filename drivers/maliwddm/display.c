@@ -389,7 +389,8 @@ NTSTATUS MwDisplayStart(MW_ADAPTER *A)
     A->ScrW = A->Fb.Width;
     A->ScrH = A->Fb.Height;
     A->ScrHow = MW_SCL_IDENTITY;
-    A->ScaledModes = MwSetting(A, L"ScaledModes", 1) != 0 && A->ScanReady && A->Hdmi.Level < 3;
+    /* Not on the RK3566: scale.h's window values are the RK3576 Esmart's. */
+    A->ScaledModes = MwSetting(A, L"ScaledModes", 1) != 0 && A->ScanReady && A->Hdmi.Level < 3 && !A->Hdmi.R68;
     A->ModeCount = MwSclModes(A->Fb.Width, A->Fb.Height, A->EdidSize ? A->Edid : NULL, A->EdidSize,
                               A->ScaledModes, A->Modes, MW_SCL_MAX_MODES);
     MwLog(A, L"ScaledModes", A->ScaledModes);
