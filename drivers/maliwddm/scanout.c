@@ -374,11 +374,105 @@ BOOLEAN MwScanUsable(MW_ADAPTER *A, MW_ALLOCATION *P)
  * framebuffer, which is always entered, the faults are acknowledged as
  * MwScanSet does, and flips are copied until scan-out is turned on again.
  * Only the IOMMU's registers are read. Any IRQL. */
+/* Our own entry for an IO address, 0 if its table does not exist: what
+ * a fault is checked against (RK3566 trace). Any IRQL; never allocates. */
+static ULONG PteOf(MW_ADAPTER *A, ULONG Iova)
+{
+    PULONG dt = Table(A, 0);
+    ULONG d = Iova >> 22;
+
+    if ((dt[d] & 1) == 0)
+        return 0;
+    return ((PULONG)((PUCHAR)A->ScanTables +
+                     (SIZE_T)(((ULONG64)(dt[d] & 0xFFFFF000u) - (ULONG64)A->ScanTablesPa.QuadPart))))[(Iova >> 12) & 0x3FF];
+}
+
+/* RK3566: a page fault of either instance, from the vsync DPC, whether or
+ * not scan-out is still on (board, 2026-12-12: after the first fault the
+ * old check never ran again, and instance 1 stayed stalled on it with
+ * paging on, status 0x28b, both screens black).
+ *
+ * The fault is recorded with our own entry for its address. A page
+ * outside the slots whose table exists is entered at its own address and
+ * the fault completed, up to 64 times, so that the fetch goes on; the
+ * windows go back to the framebuffers and flips are copied. Past that, or
+ * when the page cannot be entered, translation goes off on each instance
+ * alone: fault completed and cache zapped first, then paging off, and a
+ * stall only if paging did not go off without one. */
+static void R68FaultCheck(MW_ADAPTER *A)
+{
+    ULONG mmu[2] = { VOP_MMU0, VOP_MMU1 }, st, addr, page;
+    BOOLEAN fault = FALSE, fixable = TRUE;
+
+    if (!A->ScanReady || A->VopVa == NULL)
+        return;
+    for (ULONG i = 0; i < 2; i++) {
+        st = R(A, mmu[i] + VMMU_STATUS);
+        if (!(st & VMMU_STATUS_PAGING) || !(st & VMMU_STATUS_FAULT))
+            continue;
+        fault = TRUE;
+        addr = R(A, mmu[i] + VMMU_PAGE_FAULT_ADDR);
+        page = addr & ~0xFFFu;
+        if (A->ScanFaults == 0) {
+            A->ScanFault0Addr = addr;
+            A->ScanFault0Status = st | i << 31;
+            A->ScanFault0Pte = PteOf(A, page);
+        }
+        A->ScanFaults++;
+        A->ScanFaultAddr = addr;
+        A->ScanFaultPte = PteOf(A, page);
+        if (A->ScanFixes < 64 && (page < SCAN_IOVA_BASE || page >= SCAN_IOVA_BASE + A->ScanSlotCount * SCAN_SLOT_BYTES) &&
+            (Table(A, 0)[page >> 22] & 1) != 0) {
+            PULONG dt = Table(A, 0);
+            PULONG pt = (PULONG)((PUCHAR)A->ScanTables +
+                                 (SIZE_T)(((ULONG64)(dt[page >> 22] & 0xFFFFF000u) - (ULONG64)A->ScanTablesPa.QuadPart)));
+            pt[(page >> 12) & 0x3FF] = Entry(page, 0x2 | 0x1);
+            A->ScanFixes++;
+        } else {
+            fixable = FALSE;
+        }
+        KeMemoryBarrier();
+        W(A, mmu[i] + VMMU_COMMAND, VMMU_CMD_ZAP_CACHE);
+        W(A, mmu[i] + VMMU_COMMAND, VMMU_CMD_PAGE_FAULT_DONE);
+    }
+    if (!fault)
+        return;
+    if (A->ScanOn) {
+        InterlockedExchange(&A->ScanOn, 0);
+        A->Hdmi.ToFbFrom = 5;
+        MwScanToFb(A);
+        MwScan2ToFb(A);
+        A->ScanAutoOff++;
+    }
+    if (fixable)
+        return;
+    for (ULONG i = 0; i < 2; i++) {
+        for (int k = 0; k < 50 && (R(A, mmu[i] + VMMU_STATUS) & VMMU_STATUS_PAGING); k++) {
+            if (R(A, mmu[i] + VMMU_STATUS) & VMMU_STATUS_FAULT) {
+                W(A, mmu[i] + VMMU_COMMAND, VMMU_CMD_ZAP_CACHE);
+                W(A, mmu[i] + VMMU_COMMAND, VMMU_CMD_PAGE_FAULT_DONE);
+            }
+            W(A, mmu[i] + VMMU_COMMAND, VMMU_CMD_DISABLE_PAGING);
+            KeStallExecutionProcessor(100);
+            if (k == 25)
+                W(A, mmu[i] + VMMU_COMMAND, VMMU_CMD_ENABLE_STALL);
+        }
+        W(A, mmu[i] + VMMU_COMMAND, VMMU_CMD_DISABLE_STALL);
+    }
+    A->ScanPaging = (R(A, VOP_MMU0 + VMMU_STATUS) & VMMU_STATUS_PAGING) ||
+                    (R(A, VOP_MMU1 + VMMU_STATUS) & VMMU_STATUS_PAGING);
+    A->ScanPagingOffs++;
+}
+
 void MwScanCheck(MW_ADAPTER *A)
 {
     BOOLEAN fault = FALSE;
     ULONG addr = 0;
 
+    if (A->Hdmi.R68) {
+        R68FaultCheck(A);
+        return;
+    }
     if (!A->ScanReady || !A->ScanPaging || !A->ScanOn)
         return;
     for (ULONG m = VOP_MMU0; m <= VOP_MMU1; m += VOP_MMU1 - VOP_MMU0)
@@ -405,23 +499,6 @@ void MwScanCheck(MW_ADAPTER *A)
     A->ScanFaults++;
     A->ScanFaultAddr = addr;
     A->ScanAutoOff++;
-    /* RK3566: translation off as well. Its fetch stalled on every faulting
-     * access with paging left on, and both screens stayed black (board,
-     * 2026-12-12); the windows are on framebuffers entered at their own
-     * addresses, which read the same untranslated. MwScanSet's mode 2
-     * sequence, with stalls instead of a wait: this runs in the vsync DPC. */
-    if (A->Hdmi.R68 && A->ScanPaging) {
-        KeStallExecutionProcessor(20000);       /* a frame: the windows have moved */
-        W(A, VOP_MMU0 + VMMU_COMMAND, VMMU_CMD_ENABLE_STALL);
-        W(A, VOP_MMU1 + VMMU_COMMAND, VMMU_CMD_ENABLE_STALL);
-        WaitStatus(A, VMMU_STATUS_STALL, VMMU_STATUS_STALL);
-        W(A, VOP_MMU0 + VMMU_COMMAND, VMMU_CMD_DISABLE_PAGING);
-        W(A, VOP_MMU1 + VMMU_COMMAND, VMMU_CMD_DISABLE_PAGING);
-        A->ScanPaging = !WaitStatus(A, VMMU_STATUS_PAGING, 0);
-        W(A, VOP_MMU0 + VMMU_COMMAND, VMMU_CMD_DISABLE_STALL);
-        W(A, VOP_MMU1 + VMMU_COMMAND, VMMU_CMD_DISABLE_STALL);
-        A->ScanPagingOffs++;
-    }
 }
 
 /* An IOMMU instance's status (0 or 1), and its last page fault address;

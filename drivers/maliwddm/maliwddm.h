@@ -587,7 +587,11 @@ struct _MW_ADAPTER {
      * its size, to compare with the framebuffer's. */
     BOOLEAN ScanSetting, ScanResume;
     ULONG ScanAutoOff;
-    ULONG ScanPagingOffs;       /* RK3566: translation turned off after a fault (MwScanCheck) */
+    /* RK3566 (scanout.c R68FaultCheck): translation turned off after
+     * faults, pages entered at a fault, the first fault (address, status
+     * with the instance in bit 31, our entry for it) and the last's entry. */
+    ULONG ScanPagingOffs, ScanFixes;
+    ULONG ScanFault0Addr, ScanFault0Status, ScanFault0Pte, ScanFaultPte;
     ULONG ScanLastW, ScanLastH, ScanLastPitch;
     /* Which way each flip went (MwSetVidPnSourceAddress): scanned out there,
      * or left to the copy, and why (MwScanWhy). */
