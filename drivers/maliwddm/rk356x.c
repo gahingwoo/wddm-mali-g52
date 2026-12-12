@@ -448,7 +448,7 @@ static NTSTATUS Controller(MW_ADAPTER *A, const MW_TIMING *T)
     HMod(H, DWH_A_VIDPOLCFG, 0x10, 0x10);
     HMod(H, DWH_A_HDCPCFG1, 0x02, 0x02);
     /* dw_hdmi_clear_overflow */
-    HW(H, DWH_MC_SWRSTZ, (UCHAR)~0x02u);
+    HW(H, DWH_MC_SWRSTZ, 0xFDu);
     HW(H, DWH_FC_INVIDCONF, HR(H, DWH_FC_INVIDCONF));
     MwLog(A, L"R68_SinkHdmi", hdmi);
     return st;
