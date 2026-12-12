@@ -203,6 +203,32 @@ void MwScanStart(MW_ADAPTER *A)
         MwLog(A, L"ScanOutSoc", 0);
         return;
     }
+    /* RK3566: the VOP2 IOMMU only with Rk356xIommu 1. Without it (the
+     * default) the VOP2 reads physical addresses as the firmware left it:
+     * the panel the firmware's framebuffer, HDMI the reserved one, both
+     * contiguous, and every flip is a CPU copy into them (command.c, hpd.c
+     * MwDualCopy). On the board (2026-12-12) turning it on with the panel
+     * lit faulted on instance 1 and stalled both ports. */
+    if (A->Hdmi.R68 && !A->Hdmi.R68Iommu) {
+        MwLog(A, L"ScanOutIommu", 0);
+        return;
+    }
+    if (A->Hdmi.R68) {
+        /* Translation already on (a start after a stop that could not turn
+         * it off): its tables were the last start's. Not used. */
+        PHYSICAL_ADDRESS mp;
+        PUCHAR v;
+        mp.QuadPart = R68_VOP_PA + R68_VOP_MMU0;
+        v = (PUCHAR)MmMapIoSpaceEx(mp, 0x200, PAGE_READWRITE | PAGE_NOCACHE);
+        if (v != NULL) {
+            ULONG s0 = READ_REGISTER_ULONG((PULONG)(v + VMMU_STATUS));
+            ULONG s1 = READ_REGISTER_ULONG((PULONG)(v + 0x100 + VMMU_STATUS));
+            MmUnmapIoSpace(v, 0x200);
+            MwLog(A, L"ScanMmuAtStart", (s0 & 0xFFFF) | s1 << 16);
+            if ((s0 | s1) & VMMU_STATUS_PAGING)
+                return;
+        }
+    }
     {
         ULONG64 dram = A->Hdmi.R68 ? 0 : 0x40000000ull;
         if (A->FbVa == NULL || A->FbSize == 0 || fb < dram || fb + A->FbSize > 0x100000000ull)

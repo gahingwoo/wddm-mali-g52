@@ -316,6 +316,7 @@ typedef struct _MW_HDMI {
      * functions are rk356x.c's. R68Dsi: the firmware lit a DSI panel, on
      * port R68PanelVp; HDMI then gets Esmart1 on VP0 (R68HdmiEsmart). */
     BOOLEAN R68, R68Dsi;
+    BOOLEAN R68Iommu;           /* Rk356xIommu (default 0): scan-out through the VOP2 IOMMU */
     ULONG R68PanelVp, R68HdmiEsmart, R68Mix, R68Version, R68PhyType;
     PUCHAR R68Vop, R68Hdmi, R68Cru, R68PmuCru, R68Grf;
     /* What the firmware's enabled windows read when the driver starts
