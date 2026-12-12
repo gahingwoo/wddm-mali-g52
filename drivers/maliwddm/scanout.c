@@ -819,6 +819,14 @@ NTSTATUS MwScanSet(MW_ADAPTER *A, MW_ESCAPE_SCANOUT_DATA *D)
             W(A, VOP_MMU0 + VMMU_COMMAND, VMMU_CMD_ENABLE_PAGING);
             W(A, VOP_MMU1 + VMMU_COMMAND, VMMU_CMD_ENABLE_PAGING);
             A->ScanPaging = WaitStatus(A, VMMU_STATUS_PAGING, VMMU_STATUS_PAGING);
+            /* RK3566: what each instance took, to compare with ScanDte. */
+            if (A->Hdmi.R68) {
+                MwLog(A, L"ScanDte", dte);
+                MwLog(A, L"ScanDte0", R(A, VOP_MMU0 + VMMU_DTE_ADDR));
+                MwLog(A, L"ScanDte1", R(A, VOP_MMU1 + VMMU_DTE_ADDR));
+                MwLog(A, L"ScanMmu0On", R(A, VOP_MMU0 + VMMU_STATUS));
+                MwLog(A, L"ScanMmu1On", R(A, VOP_MMU1 + VMMU_STATUS));
+            }
         }
         InterlockedExchange(&A->ScanOn, A->ScanPaging ? 1 : 0);
     } else if (D->Mode == 0 || D->Mode == 2) {
