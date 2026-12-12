@@ -1,9 +1,10 @@
 # wddm-mali
 
-A Windows (WDDM) driver for the Arm Mali-G52 GPU in the Rockchip RK3576.
+A Windows (WDDM) driver for the Arm Mali-G52 GPU in the Rockchip RK3576,
+and the Mali-G52 2EE in the RK3566 (JLCLab (LCKFB) TaishanPi 1M).
 The user-mode half is Mesa's Panfrost under Mesa's D3D10 frontend, with
 [our patches](mesa-patches/). The kernel-mode half, `maliwddm`, is new and
-owns the display as well. Windows on RK3576 boards
+owns the display as well on the RK3576. Windows on these boards
 ([woa-rockchip](https://github.com/gahingwoo/woa-rockchip)) otherwise draws its
 desktop on the CPU.
 
@@ -53,6 +54,9 @@ All docs: [docs/](docs/README.md).
 Needs Windows 11 23H2 on ARM64, test signing on (Secure Boot off), and
 [edk2-rk3576 0.5.0](https://github.com/gahingwoo/edk2-rk3576/releases/tag/0.5.0)
 or later, which powers the GPU and describes it in ACPI as `RKCP7402`.
+On the RK3566 (TaishanPi 1M, `RKCP6402`): Windows 11 23H2 or later and the
+[quartz64_uefi](https://github.com/gahingwoo/quartz64_uefi/releases)
+firmware v2.3-tspi1m.2 or later; see [RK3566.md](docs/RK3566.md).
 
 The driver is in the driver package of
 [woa-rockchip 0.5.0](https://github.com/gahingwoo/woa-rockchip/releases/tag/0.5.0)
@@ -73,6 +77,9 @@ Everything is built in GitHub CI; there is no local Windows toolchain.
 | Interrupts | job SPI 347, MMU SPI 348, GPU SPI 349 (ACPI GSIV 379, 380, 381) |
 | Power | domain `PD_GPU`; supply `vdd_gpu_s0`, RK806 BUCK5, 750 mV at power-on |
 | Clock | `CLK_GPU`; the driver sets it, at most 600 MHz unless `GpuClkHigh` allows 702 |
+
+The RK3566 (Mali-G52 2EE, `0xFDE60000`, GSIV 72, 73, 71) gets its clock from
+the firmware; the RK3566 column of [RK3566.md](docs/RK3566.md) has the rest.
 
 ## Acknowledgements
 
