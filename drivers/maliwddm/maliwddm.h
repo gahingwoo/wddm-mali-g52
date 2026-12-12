@@ -318,6 +318,12 @@ typedef struct _MW_HDMI {
     BOOLEAN R68, R68Dsi;
     ULONG R68PanelVp, R68HdmiEsmart, R68Mix, R68Version, R68PhyType;
     PUCHAR R68Vop, R68Hdmi, R68Cru, R68PmuCru, R68Grf;
+    /* What the firmware's enabled windows read when the driver starts
+     * (rk356x.c WindowsAtStart): each entered at its own address in the
+     * VOP2 IOMMU by MwScanStart, with a guard after it. */
+#define MW_R68_WINS 6
+    ULONG R68WinPa[MW_R68_WINS], R68WinBytes[MW_R68_WINS];
+    ULONG R68Wins;
 } MW_HDMI;
 
 typedef struct _MW_DEVICE {
@@ -581,6 +587,7 @@ struct _MW_ADAPTER {
      * its size, to compare with the framebuffer's. */
     BOOLEAN ScanSetting, ScanResume;
     ULONG ScanAutoOff;
+    ULONG ScanPagingOffs;       /* RK3566: translation turned off after a fault (MwScanCheck) */
     ULONG ScanLastW, ScanLastH, ScanLastPitch;
     /* Which way each flip went (MwSetVidPnSourceAddress): scanned out there,
      * or left to the copy, and why (MwScanWhy). */

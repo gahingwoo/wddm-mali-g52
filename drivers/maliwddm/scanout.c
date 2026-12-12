@@ -228,44 +228,76 @@ void MwScanStart(MW_ADAPTER *A)
     }
     if (A->ScanSlotBytes > SCAN_SLOT_MAX)
         return;
-    if (A->Hdmi.R68) {
-        /* The first 256 MB-aligned range for every slot that holds none of
-         * the framebuffers entered at their own addresses. */
-        ULONG64 span = (ULONG64)A->ScanSlotCount * A->ScanSlotBytes, b;
-        for (b = 0x10000000ull; b + span <= 0xF0000000ull; b += 0x10000000ull) {
-            BOOLEAN clash = (fb < b + span && fb + A->FbSize > b) ||
-                            (res != 0 && res < b + span && res + A->Hdmi.ResBytes > b);
-            if (!clash)
-                break;
+    /* RK3566: also every buffer the firmware's windows read, and a guard
+     * of 64 KB after each framebuffer (rk356x.c WindowsAtStart). */
+    {
+        ULONG64 idPa[2 + MW_R68_WINS], idEnd[2 + MW_R68_WINS];
+        ULONG ids = 0;
+        if (A->Hdmi.R68) {
+            idPa[ids] = fb & ~0xFFFull;
+            idEnd[ids++] = fb + A->FbSize + 0x10000;
+            if (res != 0) {
+                idPa[ids] = res;
+                idEnd[ids++] = res + A->Hdmi.ResBytes + 0x10000;
+            }
+            for (ULONG i = 0; i < A->Hdmi.R68Wins; i++) {
+                idPa[ids] = A->Hdmi.R68WinPa[i];
+                idEnd[ids++] = (ULONG64)A->Hdmi.R68WinPa[i] + A->Hdmi.R68WinBytes[i] + 0x10000;
+            }
+            for (ULONG i = 0; i < ids; i++)
+                if (idEnd[i] > 0x100000000ull)
+                    idEnd[i] = 0x100000000ull;
+            {
+                /* The first 256 MB-aligned range for every slot that
+                 * holds none of what is entered at its own address. */
+                ULONG64 span = (ULONG64)A->ScanSlotCount * A->ScanSlotBytes, b;
+                for (b = 0x10000000ull; b + span <= 0xF0000000ull; b += 0x10000000ull) {
+                    BOOLEAN clash = FALSE;
+                    for (ULONG i = 0; i < ids; i++)
+                        if (idPa[i] < b + span && idEnd[i] > b)
+                            clash = TRUE;
+                    if (!clash)
+                        break;
+                }
+                if (b + span > 0xF0000000ull)
+                    return;
+                A->ScanIovaBase = (ULONG)b;
+                MwLog(A, L"ScanIovaBase", A->ScanIovaBase);
+                MwLog(A, L"ScanFbPa", (ULONG)fb);
+            }
         }
-        if (b + span > 0xF0000000ull)
+        A->ScanTablesTotal = 1 + (ULONG)(((fb + A->FbSize - 1) >> 22) - (fb >> 22) + 1) +
+                             A->ScanSlotCount * (A->ScanSlotBytes / SCAN_PT_SPAN);
+        if (res != 0)
+            A->ScanTablesTotal += (ULONG)(((res + A->Hdmi.ResBytes - 1) >> 22) - (res >> 22) + 1);
+        if (dpr != 0)
+            A->ScanTablesTotal += (ULONG)(((dpr + dprBytes - 1) >> 22) - (dpr >> 22) + 1);
+        for (ULONG i = 0; i < ids; i++)
+            A->ScanTablesTotal += (ULONG)(((idEnd[i] - 1) >> 22) - (idPa[i] >> 22) + 1);
+        hi.QuadPart = 0xFFFFFFFFll;
+        n = (SIZE_T)SCAN_TABLES * PAGE_SIZE;
+        A->ScanTables = MmAllocateContiguousMemorySpecifyCache(n, lo, hi, lo, MmNonCached);
+        if (A->ScanTables == NULL)
             return;
-        A->ScanIovaBase = (ULONG)b;
-        MwLog(A, L"ScanIovaBase", A->ScanIovaBase);
+        RtlZeroMemory(A->ScanTables, n);
+        A->ScanTablesPa = MmGetPhysicalAddress(A->ScanTables);
+        A->ScanTablesUsed = 1;                  /* the directory */
+        for (ULONG64 p = fb & ~0xFFFull; p < fb + A->FbSize; p += PAGE_SIZE)
+            if (!Enter(A, (ULONG)p, p))
+                goto fail;
+        for (ULONG64 p = res; res != 0 && p < res + A->Hdmi.ResBytes; p += PAGE_SIZE)
+            if (!Enter(A, (ULONG)p, p))
+                goto fail;
+        for (ULONG64 p = dpr; dpr != 0 && p < dpr + dprBytes; p += PAGE_SIZE)
+            if (!Enter(A, (ULONG)p, p))
+                goto fail;
+        for (ULONG i = 0; i < ids; i++)
+            for (ULONG64 p = idPa[i]; p < idEnd[i]; p += PAGE_SIZE)
+                if (!Enter(A, (ULONG)p, p))
+                    goto fail;
+        if (ids != 0)
+            MwLog(A, L"ScanTablesUsed", A->ScanTablesUsed);
     }
-    A->ScanTablesTotal = 1 + (ULONG)(((fb + A->FbSize - 1) >> 22) - (fb >> 22) + 1) +
-                         A->ScanSlotCount * (A->ScanSlotBytes / SCAN_PT_SPAN);
-    if (res != 0)
-        A->ScanTablesTotal += (ULONG)(((res + A->Hdmi.ResBytes - 1) >> 22) - (res >> 22) + 1);
-    if (dpr != 0)
-        A->ScanTablesTotal += (ULONG)(((dpr + dprBytes - 1) >> 22) - (dpr >> 22) + 1);
-    hi.QuadPart = 0xFFFFFFFFll;
-    n = (SIZE_T)SCAN_TABLES * PAGE_SIZE;
-    A->ScanTables = MmAllocateContiguousMemorySpecifyCache(n, lo, hi, lo, MmNonCached);
-    if (A->ScanTables == NULL)
-        return;
-    RtlZeroMemory(A->ScanTables, n);
-    A->ScanTablesPa = MmGetPhysicalAddress(A->ScanTables);
-    A->ScanTablesUsed = 1;                      /* the directory */
-    for (ULONG64 p = fb & ~0xFFFull; p < fb + A->FbSize; p += PAGE_SIZE)
-        if (!Enter(A, (ULONG)p, p))
-            goto fail;
-    for (ULONG64 p = res; res != 0 && p < res + A->Hdmi.ResBytes; p += PAGE_SIZE)
-        if (!Enter(A, (ULONG)p, p))
-            goto fail;
-    for (ULONG64 p = dpr; dpr != 0 && p < dpr + dprBytes; p += PAGE_SIZE)
-        if (!Enter(A, (ULONG)p, p))
-            goto fail;
     vop.QuadPart = VOP_PA;
     A->VopVa = (PUCHAR)MmMapIoSpaceEx(vop, VOP_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     if (A->VopVa == NULL)
@@ -373,6 +405,23 @@ void MwScanCheck(MW_ADAPTER *A)
     A->ScanFaults++;
     A->ScanFaultAddr = addr;
     A->ScanAutoOff++;
+    /* RK3566: translation off as well. Its fetch stalled on every faulting
+     * access with paging left on, and both screens stayed black (board,
+     * 2026-12-12); the windows are on framebuffers entered at their own
+     * addresses, which read the same untranslated. MwScanSet's mode 2
+     * sequence, with stalls instead of a wait: this runs in the vsync DPC. */
+    if (A->Hdmi.R68 && A->ScanPaging) {
+        KeStallExecutionProcessor(20000);       /* a frame: the windows have moved */
+        W(A, VOP_MMU0 + VMMU_COMMAND, VMMU_CMD_ENABLE_STALL);
+        W(A, VOP_MMU1 + VMMU_COMMAND, VMMU_CMD_ENABLE_STALL);
+        WaitStatus(A, VMMU_STATUS_STALL, VMMU_STATUS_STALL);
+        W(A, VOP_MMU0 + VMMU_COMMAND, VMMU_CMD_DISABLE_PAGING);
+        W(A, VOP_MMU1 + VMMU_COMMAND, VMMU_CMD_DISABLE_PAGING);
+        A->ScanPaging = !WaitStatus(A, VMMU_STATUS_PAGING, 0);
+        W(A, VOP_MMU0 + VMMU_COMMAND, VMMU_CMD_DISABLE_STALL);
+        W(A, VOP_MMU1 + VMMU_COMMAND, VMMU_CMD_DISABLE_STALL);
+        A->ScanPagingOffs++;
+    }
 }
 
 /* An IOMMU instance's status (0 or 1), and its last page fault address;

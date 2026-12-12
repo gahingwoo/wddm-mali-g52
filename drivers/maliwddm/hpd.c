@@ -402,7 +402,8 @@ void MwHpdBlackEvent(MW_ADAPTER *A, LONG Why)
  * Desc: DDI calls since start. Sup0..Sup5: IsSupportedVidPn answers by
  * reason since start (0 supported). IntOn, IntOff: vsync interrupt
  * switches since start. Mmu0, Mmu1, Fault: the IOMMU registers
- * MwScanCheck reads. Ms: ms since boot. */
+ * MwScanCheck reads; Faults, PagingOffs: the faults it took, and (RK3566)
+ * how often it then turned translation off. Ms: ms since boot. */
 static void Snapshot(MW_ADAPTER *A, PCWSTR Prefix)
 {
     MW_HDMI *H = &A->Hdmi;
@@ -415,7 +416,7 @@ static void Snapshot(MW_ADAPTER *A, PCWSTR Prefix)
         L"PrimCreates", L"LastPrim", L"LastPrimPitch", L"Describes", L"LastDesc", L"LastDescRef",
         L"Blts", L"Fills", L"LastPresent", L"LastPresentSrc", L"LastPresentDst", L"Ref", L"SharedRef",
         L"ToFbFrom", L"FbSkips", L"VisOff1Ms", L"VisOff2Ms", L"VisOff3Ms", L"VisOff4Ms", L"VisOffN",
-        L"Mmu0", L"Mmu1", L"Fault", L"Ms" };
+        L"Mmu0", L"Mmu1", L"Fault", L"Faults", L"PagingOffs", L"Ms" };
     ULONG v[ARRAYSIZE(names)], fault = 0, k = 0;
     WCHAR buf[48];
     UNICODE_STRING us;
@@ -473,6 +474,8 @@ static void Snapshot(MW_ADAPTER *A, PCWSTR Prefix)
     v[k++] = MwScanMmuStatus(A, 0, &fault);
     v[k++] = MwScanMmuStatus(A, 1, &fault);
     v[k++] = fault;
+    v[k++] = A->ScanFaults;
+    v[k++] = A->ScanPagingOffs;
     v[k++] = (ULONG)(KeQueryInterruptTime() / 10000);
     for (ULONG i = 0; i < k; i++) {
         RtlInitEmptyUnicodeString(&us, buf, sizeof(buf));

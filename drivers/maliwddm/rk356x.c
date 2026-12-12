@@ -158,6 +158,48 @@ BOOLEAN MwR68Powered(MW_ADAPTER *A)
     return (Rd(H->R68Cru, CRU_GATE(20)) & 0x300u) == 0 && (Rd(H->R68Cru, CRU_GATE(21)) & 0x18u) == 0;
 }
 
+/* Every window the firmware left enabled, and what it reads: the address,
+ * the stride and the height (cluster windows: CTRL0 bit 0, MST 0x10, VIR
+ * 0x18, ACT_INFO 0x20; Esmart and Smart: REGION0_CTRL 0x10 bit 0, MST
+ * 0x14, VIR 0x1C, ACT_INFO 0x20; rk3568_vop_cluster_regs and
+ * rk3568_vop_smart_regs). MwScanStart enters each at its own address, so
+ * that turning the IOMMU on finds every buffer being fetched mapped: on
+ * the board (2026-12-12) a fault at an address outside every entered
+ * range stalled both ports, and both screens stayed black. */
+static void WindowsAtStart(MW_ADAPTER *A)
+{
+    static const struct { ULONG Base, En, Mst, Vir; } w[MW_R68_WINS] = {
+        { 0x1000, 0x00, 0x10, 0x18 }, { 0x1200, 0x00, 0x10, 0x18 },     /* Cluster0, Cluster1 */
+        { 0x1800, 0x10, 0x14, 0x1C }, { 0x1A00, 0x10, 0x14, 0x1C },     /* Esmart0, Esmart1 */
+        { 0x1C00, 0x10, 0x14, 0x1C }, { 0x1E00, 0x10, 0x14, 0x1C },     /* Smart0, Smart1 */
+    };
+    MW_HDMI *H = &A->Hdmi;
+    WCHAR name[24];
+
+    H->R68Wins = 0;
+    for (ULONG i = 0; i < MW_R68_WINS; i++) {
+        ULONG en = Rd(H->R68Vop, w[i].Base + w[i].En), mst, vir, act, bytes;
+        if (!(en & 1))
+            continue;
+        mst = Rd(H->R68Vop, w[i].Base + w[i].Mst);
+        vir = Rd(H->R68Vop, w[i].Base + w[i].Vir) & 0xFFFF;
+        act = Rd(H->R68Vop, w[i].Base + 0x20);
+        bytes = vir * 4 * ((act >> 16) + 1);
+        if (vir == 0 || bytes == 0 || bytes > 64u * 1024 * 1024)
+            bytes = 16u * 1024 * 1024;  /* not a size to believe: enter 16 MB */
+        H->R68WinPa[H->R68Wins] = mst & ~0xFFFu;
+        H->R68WinBytes[H->R68Wins] = bytes + (mst & 0xFFFu);
+        H->R68Wins++;
+        (void)RtlStringCchPrintfW(name, ARRAYSIZE(name), L"R68_Win%uMst", i);
+        MwLog(A, name, mst);
+        (void)RtlStringCchPrintfW(name, ARRAYSIZE(name), L"R68_Win%uVir", i);
+        MwLog(A, name, vir);
+        (void)RtlStringCchPrintfW(name, ARRAYSIZE(name), L"R68_Win%uAct", i);
+        MwLog(A, name, act);
+    }
+    MwLog(A, L"R68_Wins", H->R68Wins);
+}
+
 /* From MwHpdSettings: is this path to run, and what did the firmware hand
  * over. The VOP2 is read here (DSP_IF_EN, the panel port's timing): the
  * firmware reads the same registers itself. Trace: R68_* . */
@@ -210,6 +252,7 @@ BOOLEAN MwR68Settings(MW_ADAPTER *A)
         MwLog(A, L"R68_PortSel", ps);
     }
     Prepare(H);
+    WindowsAtStart(A);
     MwLog(A, L"R68_Dsi", H->R68Dsi);
     MwLog(A, L"R68_PanelVp", H->R68PanelVp);
     MwLog(A, L"R68_HdmiVersion", H->R68Version);
@@ -523,6 +566,7 @@ static void PanelWin(MW_ADAPTER *A, BOOLEAN On, ULONG Fb, ULONG Pitch)
         Wr(H->R68Vop, R68_ESMART(0) + R68_WIN_REGION0_CTRL, 0);
     }
     CfgDone(H, H->R68PanelVp);
+    MwLog(A, L"R68_PanelWinSet", On ? Fb : 0);
 }
 
 void MwR68PanelWindow(MW_ADAPTER *A, BOOLEAN On)
